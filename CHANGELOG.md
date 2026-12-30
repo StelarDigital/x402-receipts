@@ -15,6 +15,8 @@ domain stays `"0.6"`, and the vector files are byte-identical.
   `params_hash` recipe, and the limits.
 - **README examples** now follow that recipe, and the SDK integration example reads the receipt from
   the payment response so the body is hashed as received.
+- **SPEC.md §2's header wording was corrected** to match the x402 v2 HTTP transport; the
+  placement rule (`extensions["delivery-receipt"]` is authoritative) is unchanged.
 
 ## 0.6.0
 

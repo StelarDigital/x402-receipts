@@ -77,8 +77,10 @@ export async function checkRetryReceipt(
     }
 
     const txHash = hex(payment.tx_hash);
-    for (const held of options.heldTxHashes ?? []) {
-      if (hex(held) === txHash) {
+    // A lone string is one hash, not a list of its characters.
+    const heldTxHashes = options.heldTxHashes ?? [];
+    for (const held of typeof heldTxHashes === "string" ? [heldTxHashes] : heldTxHashes) {
+      if (hex(held.trim()) === txHash) {
         errors.push("payment.tx_hash is already held");
         break;
       }

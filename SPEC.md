@@ -41,6 +41,8 @@ order.
 Verifiers older than 0.6.0 reject `"0.6"` signatures.
 
 **v0.7.0.** Adds retry support (§10). The signing domain stays `"0.6"` and nothing signed changes.
+§2's header wording was corrected to match the x402 v2 HTTP transport; the placement rule
+(`extensions["delivery-receipt"]` is authoritative) is unchanged.
 
 ## 1. Canonical envelope
 
@@ -115,23 +117,12 @@ extension-registry naming convention. `DELIVERY_RECEIPT_EXTENSION_KEY` is the si
 source of truth for this string; no other spelling (`deliveryReceipt`, `Delivery-Receipt`,
 etc.) is valid.
 
-**Header carriage is a projection, never primary (demoting the pre-v0.5 framing).**
-Pre-v0.5 README examples showed a receipt riding in an `x402-receipt` or
-`payment-response` response header as if that were how a receipt is delivered. As of
-v0.5 this framing is retracted: a header MAY carry the same receipt JSON — via the
-`@deprecated`-marked `projectReceiptHeader(receipt)` (`extension.ts`), which MUST
-produce byte-identical JSON to the `extensions["delivery-receipt"]` value — but this
-exists ONLY as a fallback for transports that strip or limit response bodies before a
-client can read `extensions` (e.g. some CDN edge configurations, HEAD-adjacent proxies).
-A verifier:
+**Where that object travels.** The x402 v2 HTTP transport carries the payment-response object, base64-encoded, in the `PAYMENT-RESPONSE` header. A receipt at `extensions["delivery-receipt"]` inside that object is the canonical placement.
 
-- MUST treat `extensions["delivery-receipt"]` as authoritative whenever the response
-  body is available.
-- MUST NOT treat a header-carried receipt as verified on its own if the body is also
-  available and the two disagree — that disagreement itself MUST fail verification (the
-  header is a claim about the extension value, not an independent source of truth).
-- MAY use the header as the sole source only when the body is genuinely unavailable
-  (documented exception, not the default path).
+**A bare receipt in a header is a projection, never primary.** Pre-v0.5 README examples read the receipt JSON from an `x402-receipt` header of its own. That is retracted: a header MAY carry a bare copy, via the `@deprecated` `projectReceiptHeader(receipt)`, which MUST be byte-identical JSON to the extension value, only as a fallback for when the payment-response object cannot be read. A verifier:
+- MUST treat `extensions["delivery-receipt"]` as authoritative whenever the payment-response object is available.
+- MUST NOT treat a bare header copy as verified on its own if that object is also available and the two disagree; that disagreement MUST fail verification.
+- MAY use the bare copy as the sole source only when that object is unavailable.
 
 ## 3. Signing
 
@@ -562,9 +553,10 @@ still happens to evaluate correctly.
 
 A buyer pays, the payment settles, the connection drops before the buyer has the response, and
 the buyer asks again. This section uses the x402 `payment-identifier` extension: the client
-sends an `id` and reuses it on retries. The same `id` with the same request gets the stored
-response; the same `id` with a different request is a 409; `required: true` with no `id` is a 400.
-An `id` is 16 to 128 letters, digits, hyphens or underscores. Nothing in this section is signed.
+sends an `id` and reuses it on retries. For one payer and route, the same `id` with the same
+request gets the stored response and the same `id` with a different request is a 409. The same
+`id` on another route or from another payer is processed as a new request, not a 409.
+`required: true` with no `id` is a 400. An `id` is 16 to 128 letters, digits, hyphens or underscores. Nothing in this section is signed.
 
 ### 10.1 Client rule
 
@@ -582,7 +574,8 @@ included, without calling the receipt middleware again.
 `withRetry(store, { id, payer, route, fingerprint, required }, run)` does this, where `run`
 settles the payment, builds the response and returns `{ status, headers, body, receipt }`:
 
-- The key is `{ id, payer, route }`; `payer` is compared case-insensitively.
+- The key is `{ id, payer, route }`; `payer` is compared case-insensitively. The same `id` on
+  another route or from another payer is a new key: it is processed as a new request, not a 409.
 - `retryFingerprint` is `sha256hex(canonicalizeJCS({ method, url, body_sha256,
   payment_payload_sha256 }))`: the method upper-cased, the full URL with its query, the sha256 of
   the request body (of the empty string when there is none), and
@@ -669,4 +662,9 @@ statements, not bad faith.
 - `maxEntries` bounds the number of stored answers, not their size.
 - A receipt may be absent (receipts are fail-open); the replay then carries none, and
   `checkRetryReceipt` does not pass.
+- Until `run` rejects it, an unverified request holds a slot, and in a full memory store it can
+  evict a paid answer. Check the payload's signature locally before `withRetry`, or limit
+  concurrent requests.
+- `run` must finish: until it does, every retry of that key waits. That includes a `run` that
+  calls `withRetry` with its own key.
 

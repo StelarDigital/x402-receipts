@@ -444,6 +444,15 @@ describe("checkRetryReceipt", () => {
     }
   });
 
+  it("fails a held transaction given as one string or with stray spaces", async () => {
+    const receipt = await signed();
+    const txHash = receipt.payment.tx_hash;
+    for (const heldTxHashes of [txHash, ` ${"A".repeat(64)}\n`, [`  ${txHash} `], new Set([`\t0X${"A".repeat(64)}`])]) {
+      expect(await errorsFor(receipt, { heldTxHashes })).toEqual(["payment.tx_hash is already held"]);
+    }
+    expect(await errorsFor(receipt, { heldTxHashes: `0x${"b".repeat(64)}` })).toEqual([]);
+  });
+
   it("fails each expected request mismatch", async () => {
     const receipt = await signed();
     for (const [expectedRequest, error] of [

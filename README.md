@@ -98,6 +98,8 @@ if (!receipt) throw new Error("no receipt");
 //    statements; requireSignedDelivery refuses older signatures that leave the last two
 //    uncovered (SPEC.md §5).
 const check = await verifyReceiptFull(receipt, {
+  // Pin the seller you meant to pay: otherwise the expected signer is the payee named inside the receipt.
+  sellerAddress: "0xSeller...",
   rpcUrl: "https://mainnet.base.org",
   requireSignedDelivery: true,
   expectedBodySha256: sha256Hex(body),
@@ -510,7 +512,7 @@ on [x402-foundation/x402#2833](https://github.com/x402-foundation/x402/issues/28
   satisfies JCS for its value domain.
 - **`extensions["delivery-receipt"]`** is now the canonical placement for a receipt on
   an x402 v2 payment response (`attachReceiptExtension`/`receiptFromExtensions`,
-  SPEC.md §2). Any header carrying the same receipt is a documented `@deprecated`
+  SPEC.md §2). A header carrying a bare copy of the receipt is a documented `@deprecated`
   projection (`projectReceiptHeader`), never primary — retracting the header-primary
   framing this README used before v0.5.
 - **EAS batch-envelope schema** documented as a Foundation-ownable field table
@@ -677,7 +679,7 @@ Seller:
 import {
   attachReceiptExtension, canonicalDigest, createMemoryRetryStore, createReceiptMiddleware,
   retryFingerprint, sha256Hex, withRetry,
-  RetryConflictError, RetryIdInvalidError, RetryIdRequiredError,
+  RetryConflictError, RetryIdInvalidError, RetryIdRequiredError, RetryStoreFullError,
 } from "x402-receipts";
 
 const receipts = createReceiptMiddleware<{ body: string; settleResponse: Record<string, unknown> }>({
@@ -701,7 +703,7 @@ app.get("/v1/signal", async (req, res) => {
       },
       async () => {
         const { value, receipt } = await receipts.wrapWithReceipt(async () => {
-          const settlement = await settleX402Payment(paymentPayload); // verify and settle; throw on failure
+          const settlement = await settleX402Payment(paymentPayload); // verify and settle; throw PaymentRejectedError on failure
           const body = JSON.stringify(computeResponseBody(req));
           return {
             payment: settlement.paymentInfo,
@@ -727,10 +729,16 @@ app.get("/v1/signal", async (req, res) => {
   } catch (err) {
     if (err instanceof RetryConflictError) return res.status(409).end();
     if (err instanceof RetryIdRequiredError || err instanceof RetryIdInvalidError) return res.status(400).end();
+    if (err instanceof RetryStoreFullError) return res.status(503).end();
+    if (err instanceof PaymentRejectedError) return res.status(402).end(); // your own error class
     throw err;
   }
 });
 ```
+
+A request holds a slot in the store until `run` rejects it, and in a full memory store it can
+evict a paid answer, so check the payload's signature locally before `withRetry`, or limit
+concurrent requests.
 
 Buyer:
 
@@ -751,7 +759,13 @@ const receipt = receiptFromExtensions(JSON.parse(Buffer.from(answer.header, "bas
 const check = await checkRetryReceipt(receipt, {
   sellerAddress, // the address you meant to pay, known before this response
   body: answer.body,
-  expected: { payer: authorization.from, payee: sellerAddress, asset: "USDC", amount: authorization.value, chainId: 8453 },
+  expected: {
+    payer: authorization.from,
+    payee: sellerAddress,
+    asset: "USDC", // exactly as this seller writes `payment.asset`
+    amount: authorization.value,
+    chainId: 8453,
+  },
   heldTxHashes, // transactions you already hold receipts for
 });
 if (!receipt || !check.ok) throw new Error(check.errors.join(", "));
@@ -766,6 +780,9 @@ const used = await verifyAuthorizationUsed(client, {
 const settled = await verifySettlement(receipt);
 if (!used.ok || !settled.settled) throw new Error([...used.errors, ...settled.errors].join(", "));
 ```
+
+`expected.asset` is compared with `payment.asset` only, so a buyer who holds the token's contract
+address must compare `payment.asset_address` itself.
 
 `verifyAuthorizationUsed` is for EIP-3009 `exact` payments only, and `verifySettlement` covers
 USDC on Base and Base Sepolia only. Nothing forces a seller to answer a retry, and a receipt may

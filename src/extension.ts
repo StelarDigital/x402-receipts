@@ -15,8 +15,8 @@ export interface ExtensionsCarrier {
 /**
  * Canonical placement (v0.5): attaches `receipt` at `extensions["delivery-receipt"]` on
  * an x402 v2 payment response object. This is the ONLY placement a verifier is required
- * to read from — see `projectReceiptHeader` below for why a header carrying the same
- * receipt is a projection, never a substitute for this.
+ * to read from — see `projectReceiptHeader` below for why a header carrying a bare
+ * copy of the receipt is a projection, never a substitute for this.
  *
  * Non-destructive: any existing `extensions` entries (from other extensions) on
  * `response` are preserved; only the `delivery-receipt` key is set/overwritten.
@@ -44,16 +44,15 @@ export function receiptFromExtensions(extensions: Record<string, unknown> | unde
 }
 
 /**
- * @deprecated Header carriage of a receipt is a PROJECTION of the canonical
- * `extensions["delivery-receipt"]` placement (`attachReceiptExtension`) — never the
- * primary path, and never authoritative on its own. This demotes the "header-primary"
- * framing from pre-v0.5 README examples (`x402-receipt` / `payment-response` headers):
- * those examples showed a header as if it were how a receipt is delivered; as of v0.5 a
- * header MUST carry byte-identical JSON to the extension value and exists ONLY for
- * transports that strip/limit response bodies before a client can read `extensions`
- * (e.g. some CDN edge configs, HEAD-adjacent proxies). A verifier reading a receipt from
- * a header without cross-checking it against `extensions["delivery-receipt"]` (when the
- * body is available) is not doing v0.5-conformant verification.
+ * @deprecated A bare receipt in a header of its own is a PROJECTION of the canonical
+ * `extensions["delivery-receipt"]` placement (`attachReceiptExtension`), never primary.
+ * The x402 v2 HTTP transport carries the payment-response object, `extensions` included,
+ * base64-encoded in the `PAYMENT-RESPONSE` header; that is the canonical placement, not a
+ * projection. Pre-v0.5 README examples read the receipt JSON from an `x402-receipt` header;
+ * a header MAY still carry this byte-identical copy, only as a fallback for when the
+ * payment-response object cannot be read. A verifier that can read that object and takes
+ * the bare copy without cross-checking it is not doing v0.5-conformant verification
+ * (SPEC.md §2).
  */
 export function projectReceiptHeader(receipt: Receipt): string {
   return JSON.stringify(receipt);
