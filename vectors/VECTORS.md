@@ -173,8 +173,15 @@ any tier-2 batch.
   consistency rule needs a present declaration. `deliveryStatusOk` returns `true`, meaning no
   claim, not "verified delivered". The response body is synthetic and recorded as `body`.
 - **`valid-declared-failed-no-goods`** — declares `delivery.status: "failed"` with no
-  `goods`. `valid: true`, `deliveryStatusOk: false`.
+  `goods`. `valid: true`, `deliveryStatusOk: false`. The 502 response is synthetic; the
+  transaction is the real one from the PASS vector.
 - **`valid-delivery-rewritten-after-signing`** — the previous receipt with `delivery.status`
   rewritten to `"delivered"` after signing, under the same `seller.sig`. `verifySellerSig`
-  and `verifyReceipt` still pass; only `envelopeDigest` differs from
-  `originalEnvelopeDigest`. Its `"delivered"` status is not the signer's declaration.
+  and `verifyReceipt` still pass; `deliveryStatusOk` changes from `false` to `true`, and
+  `envelopeDigest` differs from `originalEnvelopeDigest`. Its `"delivered"` status is not the signer's
+  declaration.
+
+Where the seven earlier vector files' own `description` / `predicate` texts say "delivery
+truth", "the seller's own delivery.status", "Seller claims delivery.status" or "over the
+exact seller-signed receipt", they mean the unsigned `delivery` declaration, or the signed
+fields plus `seller.sig`, as defined in `SPEC.md` §3 and §5. Those files are byte-identical.

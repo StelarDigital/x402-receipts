@@ -10,13 +10,26 @@ behavior change to any shipped function**, and the seven earlier vectors are byt
   It now does.** Neither `delivery` nor `goods` is covered by `seller.sig` or
   `buyer.countersig`, so `valid: true` is neither evidence that delivery succeeded nor
   evidence that the seller declared anything about delivery.
-- **SPEC.md §5 goods rule restated** with a case table: `verifyReceipt` fails only when
+- **SPEC.md §5 goods rule restated** with a case table: the consistency rule fails `verifyReceipt` only when
   `goods` is attached AND a `delivery` declaration is present AND its status is not
   `"delivered"`. `goods` with no declaration is valid. Adds the consumer rule for relying on
   an affirmative delivery claim, and states which delivery condition `verifyReceiptFull`
   inherits.
 - **README** brought in line ("Trust model", the `delivery` and `buyer.countersig` notes,
   the quick-start comment).
+- **SPEC.md §3** now says what `buyer.countersig` commits to, and that a signature which
+  verifies only under the legacy v0 domain does not cover `payment.asset_address` or
+  `request.payment_requirements_sha256`. §5 lists what `valid: true` checks and does not
+  check, and notes that digests compare only at the same envelope state and that
+  `verifyAnchored` takes a root without `0x`.
+- **Corrected statements** that claimed more than the code does: an anchor "cannot be
+  withdrawn" (the attestation is revocable; SPEC.md §6.2 and README); every alert line
+  tracing to a signed field (some text is caller-supplied); a receipt alone proving
+  settlement; delivered bytes staying authenticated (only the response hash is signed);
+  the payment-requirements binding (v0.3-domain signatures only). The quick-start error
+  string now reads `bad receipt`.
+- **VECTORS.md** says how to read the earlier vectors' description texts, and that the 502
+  response in `valid-declared-failed-no-goods` is synthetic.
 - **Three new vectors** (ten in total): `valid-goods-no-declaration`,
   `valid-declared-failed-no-goods`, `valid-delivery-rewritten-after-signing`.
 

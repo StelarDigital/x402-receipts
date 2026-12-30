@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildReceipt, envelopeDigest, sha256Hex, type DeliveryInfo, type GoodsInfo, type Receipt } from "../src/receipt.js";
+import { buildReceipt, envelopeDigest, hashPaymentRequirements, sha256Hex, type DeliveryInfo, type GoodsInfo, type Receipt } from "../src/receipt.js";
 import { deliveryStatusOk, verifyAnchored, verifyGoodsAgainstBody, verifyReceipt } from "../src/verify.js";
 import { verifyInclusion, type MerkleProofStep } from "../src/merkle.js";
 import { countersignReceipt, countersignReceiptLegacyV0, signReceipt, signReceiptLegacyV0, verifyBuyerCountersig, verifySellerSig } from "../src/sign.js";
@@ -399,5 +399,70 @@ describe("SPEC.md §5: goods x delivery cases", () => {
     const opts = { sellerAddress: SELLER, buyerAddress: buyer };
     expect((await verifyReceipt(signed, opts)).valid).toBe(false);
     expect((await verifyReceipt(noDelivery, opts)).valid).toBe(true);
+  });
+});
+
+describe("SPEC.md §3/§5: what a signature and valid: true leave unchecked", () => {
+  const SELLER_KEY = `0x${"11".repeat(31)}aa` as const;
+  const BUYER_KEY = `0x${"22".repeat(31)}bb` as const;
+  const vector = loadVector("pass-settled-delivered");
+  const opts = { sellerAddress: vector.vectorSellerAddress, buyerAddress: vector.vectorBuyerAddress };
+  const requirements = { payTo: "p", amount: "1", asset: "a", scheme: "exact", resource: "r", timeout: 1 };
+
+  function unbound(): Receipt {
+    const { asset_address: _a, ...payment } = vector.receipt.payment;
+    const { payment_requirements_sha256: _p, ...request } = vector.receipt.request;
+    return { ...vector.receipt, payment, request, seller: { ...vector.receipt.seller, sig: null } };
+  }
+
+  function addBindings(receipt: Receipt): Receipt {
+    return {
+      ...receipt,
+      payment: { ...receipt.payment, asset_address: "0x000000000000000000000000000000000000dEaD" },
+      request: { ...receipt.request, payment_requirements_sha256: hashPaymentRequirements(requirements) },
+    };
+  }
+
+  it("legacy v0 signatures do not cover asset_address or payment_requirements_sha256", async () => {
+    const signed = await countersignReceiptLegacyV0(await signReceiptLegacyV0(unbound(), SELLER_KEY), BUYER_KEY);
+    const changed = addBindings(signed);
+    expect(await verifySellerSig(changed, opts.sellerAddress)).toBe(true);
+    expect(await verifyBuyerCountersig(changed, opts.buyerAddress)).toBe(true);
+    expect((await verifyReceipt(changed, { ...opts, paymentRequirements: requirements })).valid).toBe(true);
+  });
+
+  it("v0.3 signatures cover both", async () => {
+    const signed = await countersignReceipt(await signReceipt(unbound(), SELLER_KEY), BUYER_KEY);
+    const both = addBindings(signed);
+    const assetOnly = { ...signed, payment: both.payment };
+    const requirementsOnly = { ...signed, request: both.request };
+    for (const changed of [assetOnly, requirementsOnly]) {
+      expect(await verifySellerSig(changed, opts.sellerAddress)).toBe(false);
+      expect(await verifyBuyerCountersig(changed, opts.buyerAddress)).toBe(false);
+    }
+  });
+
+  it("valid is true with delivered on a 502, wrong goods.bytes/preview and an arbitrary anchor", async () => {
+    const signed = await signReceipt(
+      { ...unbound(), response: { ...vector.receipt.response, status: 502 } },
+      SELLER_KEY
+    );
+    const receipt: Receipt = {
+      ...signed,
+      delivery: { status: "delivered" },
+      goods: { description: "d", kind: "text", summary: null, body_sha256: signed.response.body_sha256, bytes: -1, preview: "not the body" },
+      anchor: { batch_merkle_root: "0x00", base_tx: "0x00", leaf_index: 99 },
+    };
+    expect((await verifyReceipt(receipt, opts)).valid).toBe(true);
+  });
+
+  it("a digest matches only the same envelope state, and verifyAnchored takes a root without 0x", async () => {
+    const anchored = loadVector("pass-countersigned-anchored");
+    const receipt = anchored.receipt;
+    const root = receipt.anchor!.batch_merkle_root;
+    expect(envelopeDigest(receipt)).not.toBe(anchored.anchoredLeaf);
+    expect(envelopeDigest({ ...preAnchor(receipt), buyer: { countersig: null } })).not.toBe(anchored.anchoredLeaf);
+    expect(verifyAnchored(preAnchor(receipt), anchored.merkleProof!, root.slice(2))).toBe(true);
+    expect(verifyAnchored(preAnchor(receipt), anchored.merkleProof!, root)).toBe(false);
   });
 });

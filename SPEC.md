@@ -130,6 +130,10 @@ document is about the *digest/serialization* of the full receipt (used for the m
 leaf and content-addressing), not the EIP-712 signing domain, which already had its own
 versioned, explicitly-typed-and-hashed struct as of v0.3. `verifySellerSig`/
 `verifyBuyerCountersig` try v0.3 first, then fall back to the legacy v0 domain, unchanged.
+`buyer.countersig` commits to the same fields plus `seller.sig`. The legacy v0 struct has no
+`assetAddress` and no `paymentRequirementsHash`: when a signature verifies only under the
+legacy domain, `payment.asset_address` and `request.payment_requirements_sha256` are not
+covered by it and can be added or changed without invalidating it.
 Neither the v0.3 struct nor the legacy v0 struct includes `goods` or `delivery` (§5).
 
 ## 4. `payment_requirements_sha256` canonicalization rules
@@ -197,9 +201,14 @@ existed, states nothing for the rule to contradict. A `goods` block does not imp
 `"delivered"`: it binds the receipt to specific response bytes and asserts no delivery
 status (vector `valid-goods-no-declaration`).
 
-**What `valid: true` means.** The receipt passed the checks `verifyReceipt` ran: the fields
-that §3 signs are authentic for the expected signer, and the receipt as presented is
-internally consistent. It is **not** evidence that delivery succeeded. `valid: true` with
+**What `valid: true` means.** The receipt passed the checks `verifyReceipt` ran: scheme and
+required blocks present; payer and payee differ (unless the caller disables that check);
+`seller.sig` verifies for the expected signer over the fields its domain covers (§3);
+`buyer.countersig`, if present, verifies for the expected buyer; neither goods rule above
+failed; and no caller-supplied check failed. It does not mean the receipt is consistent in
+any other respect: `verifyReceipt` does not compare `delivery` with `response.status`, and
+does not check `goods.bytes`, `goods.preview` or `anchor`. It is **not** evidence that
+delivery succeeded. `valid: true` with
 `deliveryStatusOk: false` is a legitimate outcome: a receipt that declares a failed
 delivery and has no `goods` attached (vector `valid-declared-failed-no-goods`).
 
@@ -207,9 +216,9 @@ delivery and has no `goods` attached (vector `valid-declared-failed-no-goods`).
 `buyer.countersig`, under either signing domain (§3 lists what the signatures commit to). So
 `valid: true` is neither evidence that delivery succeeded nor evidence that the seller
 declared anything about delivery. A party relaying the receipt can add, alter or remove
-either block without invalidating a signature. The consistency rule is therefore a
-self-consistency check on the receipt as presented: removing the `delivery` block sidesteps
-it, and so does rewriting its `status` to `"delivered"` (vector
+either block without invalidating a signature. The consistency rule therefore checks only
+that those two blocks, as presented, do not contradict each other: removing the `delivery`
+block sidesteps it, and so does rewriting its `status` to `"delivered"` (vector
 `valid-delivery-rewritten-after-signing`).
 
 What the signature does hold: `seller.sig` covers `response.body_sha256`, and
@@ -227,13 +236,17 @@ consumer holds are those bytes is checked separately (`expectedBodySha256`,
   `seller.sig` or `buyer.countersig`.
 - MUST obtain the receipt, or its `envelopeDigest`, from a source it trusts for that
   purpose, for example directly from the seller over an authenticated channel; holding a
-  digest, it MUST check that the presented receipt matches it.
+  digest, it MUST check that the presented receipt matches it, at the same envelope state.
 
 `envelopeDigest` covers the full envelope, `delivery` and `goods` included (§1), so a change
-to either block after a trusted digest was taken is detectable. A batch anchor (§6) can
+to either block after a trusted digest was taken is detectable. The digest has to be of the
+same envelope state: one taken before the buyer countersigned, or before the `anchor` block
+was added, does not match afterwards (compare like with like, as §8 does with
+`anchor: null`). A batch anchor (§6) can
 supply such a digest as a merkle leaf: recompute the leaf with `anchor: null` (§8) and check
 inclusion against a root read from the on-chain attestation itself, not from the receipt's
-`anchor` block, which is also unsigned. `verifyAnchored` takes the root as given and checks
+`anchor` block, which is also unsigned. Pass that root to `verifyAnchored` as bare hex,
+without the `0x` prefix. `verifyAnchored` takes the root as given and checks
 neither where it came from nor who attested it. A match shows only the existence bound of
 §6.2: a receipt with these exact fields, both blocks included, existed no later than that
 block. It does not show that the declaration is true, that this was the only version, or
@@ -350,8 +363,8 @@ needing to standardize what any individual vendor puts inside a receipt.
 ### 6.2 A neutral venue is not a neutral attester
 
 EAS is a neutral **venue**: it is a public predeploy that neither this package nor any
-seller controls, so a commitment made there cannot later be withdrawn, back-dated, or
-silently rewritten. That property is about the venue, and it is the only property the
+seller controls, so a commitment made there cannot later be back-dated or silently
+rewritten. That property is about the venue, and it is the only property the
 venue provides.
 
 The **attester** is not neutral. Under §6.1 the seller anchors batches of its own receipts

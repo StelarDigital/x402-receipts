@@ -29,8 +29,8 @@ You've been x402'd.
 ```
 
 The second one is the product: **the emotion, not the balance change.** What makes it
-trustworthy instead of just marketing copy is that every line traces back to a signed,
-verifiable receipt field — the amount, the chain, the settlement link are the same
+trustworthy instead of just marketing copy is that the amount, the chain and the
+settlement link come from signed, verifiable receipt fields — the same
 `payment.*` data `verifyReceiptFull()` checks, not invented flavor text. This is what
 x402 alerts should feel like: a real-time nudge that an agent just paid a real seller,
 not a line item in a ledger. `renderMoment()` turns a `Receipt` into that moment;
@@ -99,7 +99,7 @@ const receipt = receiptFromExtensions(body.extensions);
 //    the transfer only. The response hash is the seller's signed statement, and
 //    `delivery`/`goods` are not signed (SPEC.md §5).
 const check = await verifyReceiptFull(receipt, { rpcUrl: "https://mainnet.base.org" });
-if (!check.valid) throw new Error(`bad delivery proof: ${check.errors.join(", ")}`);
+if (!check.valid) throw new Error(`bad receipt: ${check.errors.join(", ")}`);
 ```
 
 The seller half is exactly the `createReceiptMiddleware` flow shown under
@@ -276,7 +276,7 @@ back through EAS alone — no off-chain index required.
 
 **Honest limit — a neutral venue is not a neutral attester.** Anchoring commits a merkle
 root publicly and gives it a block timestamp. EAS is neutral as a *venue*: nobody here
-controls it, so a published commitment cannot be withdrawn, back-dated, or silently
+controls it, so a published commitment cannot be back-dated or silently
 rewritten. The *attester* is not neutral — the seller anchors its own receipts, under its
 own `agentId`, with its own wallet, choosing its own leaves. ERC-8004's bar on an agent
 self-anchoring its own reputation data is met at the venue level and **not** at the
@@ -338,8 +338,9 @@ on-chain cost, latency-to-anchored, what a verifier needs).
 
 ## Goods on the receipt
 
-A receipt on its own only proves *that* a payment settled and *a* response body
-existed with a given hash — it says nothing human-readable about what was actually
+A receipt on its own carries a payment claim and a response body hash. Whether the payment
+settled is checked by `verifySettlement` / `verifyReceiptFull`, not `verifyReceipt`, and
+neither the claim nor the hash says anything human-readable about what was actually
 delivered. The optional `goods` block lets a seller declare what the payment bought,
 bound to the exact delivered bytes:
 
@@ -375,8 +376,9 @@ the `goods` block genuinely describes *these exact bytes* — not some other res
 is talking about these bytes," not "this description is an honest characterization of
 those bytes." `goods` is deliberately excluded from the seller's EIP-712 signature
 payload (`receiptCore`) — the signature already commits to `response.body_sha256`, and
-`goods.body_sha256` is required to match it, so the delivered bytes stay authenticated
-either way, while `goods` fields stay purely additive and backwards-compatible (a
+`goods.body_sha256` is required to match it. Only that response hash is signed: a consumer
+can hash the bytes it holds and compare, which does not show that those bytes were
+delivered. `goods` fields stay purely additive and backwards-compatible (a
 receipt without `goods` canonicalizes identically to a pre-goods-feature receipt; the
 key is omitted entirely, not set to `null`).
 
@@ -426,7 +428,9 @@ version, not the scheme string.
   resource, timeout}` the buyer agreed to (`hashPaymentRequirements`). *Why:* lets a
   verifier confirm the receipt is bound to the exact terms the buyer was quoted, not a
   requirements object substituted after the fact. `verifyReceipt({ paymentRequirements
-  })` recomputes and compares; mismatch fails.
+  })` recomputes and compares; mismatch fails. This binding holds only when the signature
+  verifies under the v0.3 domain; a legacy-domain signature does not cover the requirements
+  hash (SPEC.md §3).
 - **`delivery`** (`{ status: "delivered" | "failed" | "partial" }`, optional) — *why:*
   `seller.sig` doesn't say whether the delivery itself was successful (as opposed to just
   "a response existed"), so this block lets a receipt declare it. **The block is not

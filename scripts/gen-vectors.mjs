@@ -551,7 +551,7 @@ async function buildDeclarationSigned({ status, bodySha256, latencyMs, goods, de
   write("valid-delivery-rewritten-after-signing", {
     id: "valid-delivery-rewritten-after-signing",
     description:
-      "valid-declared-failed-no-goods with delivery.status rewritten from failed to delivered AFTER signing; seller.sig is untouched. delivery is outside the signature, so verifySellerSig and verifyReceipt still pass. Only envelopeDigest differs from originalEnvelopeDigest. This vector pins what the signature does not cover; its delivered status is not the signer's declaration.",
+      "valid-declared-failed-no-goods with delivery.status rewritten from failed to delivered AFTER signing; seller.sig is untouched. delivery is outside the signature, so verifySellerSig and verifyReceipt still pass. deliveryStatusOk changes from false to true, and envelopeDigest differs from originalEnvelopeDigest. This vector pins what the signature does not cover; its delivered status is not the signer's declaration.",
     predicate:
       "verifySellerSig(receipt,vectorSellerAddress) === true AND verifyReceipt(receipt,{sellerAddress:vectorSellerAddress}).valid === true AND deliveryStatusOk(receipt) === true AND verifyReceiptFull(receipt,{sellerAddress:vectorSellerAddress,client:mockMatchingRealTx}).valid === true AND envelopeDigest(receipt) !== originalEnvelopeDigest",
     vectorSellerAddress: sellerAddr,
