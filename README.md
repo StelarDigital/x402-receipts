@@ -462,7 +462,9 @@ version, not the scheme string.
 - **Signed delivery.** `signReceipt`/`countersignReceipt` (and so
   `createReceiptMiddleware`) sign under `{ name: "x402-receipts", version: "0.6", chainId }`,
   whose struct adds `deliveryStatus` and `goodsHash` to the v0.3 one (SPEC.md §3).
-- **Old receipts keep verifying**, and the envelope shape and `envelopeDigest` are unchanged.
+- **Old receipts keep verifying**, and the envelope shape is unchanged. `envelopeDigest`
+  changes only for receipts with a `__proto__` key or with number-like keys that were
+  previously out of RFC 8785 order.
   Verifiers older than 0.6.0 reject 0.6 signatures, so upgrade verifiers before signers.
 - **`verifyReceipt`** reports `sellerSigDomain` (`"0.6"`, `"0.3"`, `"0"` or `null`) and
   `deliverySigned`, and takes `requireSignedDelivery`. `getSellerSigDomain` is exported.

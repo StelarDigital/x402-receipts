@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
@@ -125,6 +126,23 @@ describe("v0.6 typed data", () => {
         message: { receipt: msg, sellerSig: signed.seller.sig },
       })
     );
+  });
+
+  it("goodsHash of number-like keys is the sha256 of the RFC 8785 string", async () => {
+    const hex = "ab".repeat(32);
+    const receipt = buildReceipt({
+      ...input,
+      response: { ...input.response, body_sha256: hex },
+      goods: { description: "d", kind: "text", summary: { "2": "two", a: "x", "10": "ten" }, body_sha256: hex, bytes: 1, preview: null },
+    });
+    const canonical = `{"body_sha256":"${hex}","bytes":1,"description":"d","kind":"text","preview":null,"summary":{"10":"ten","2":"two","a":"x"}}`;
+    const goodsHash = `0x${createHash("sha256").update(canonical).digest("hex")}`;
+
+    const signed = await signReceipt(receipt, SELLER_KEY);
+    expect(signed.seller.sig).toBe(
+      await privateKeyToAccount(SELLER_KEY).signTypedData({ domain, types, primaryType: "ReceiptV06", message: message(receipt, "", goodsHash) })
+    );
+    expect(await verifyReceipt(signed, { requireSignedDelivery: true })).toMatchObject({ valid: true, deliverySigned: true });
   });
 
   it("signReceiptV03 and countersignReceiptV03 reproduce the signatures made before 0.6", async () => {
@@ -337,5 +355,73 @@ describe("v0.6 requires JSON strings in signed string fields", () => {
     const signed = await signReceiptV03(full, SELLER_KEY);
     const changed = { ...signed, payment: { ...signed.payment, amount: 892350512 as unknown as string } };
     expect(await getSellerSigDomain(changed, SELLER)).toBe("0.3");
+  });
+});
+
+describe("canonical key order is RFC 8785 (UTF-16 code units)", () => {
+  it('writes "10" before "2" at top level and nested', () => {
+    expect(canonicalizeJCS({ "2": "b", "10": "a" })).toBe('{"10":"a","2":"b"}');
+    expect(canonicalizeJCS({ z: [{ "2": 1, "10": { "2": 2, "10": 3 } }] })).toBe('{"z":[{"10":{"10":3,"2":2},"2":1}]}');
+  });
+
+  it.each([
+    ['{"2":0,"10":0,"1":0}', '{"1":0,"10":0,"2":0}'],
+    ['{"a":0,"2":0,"A":0,"10":0}', '{"10":0,"2":0,"A":0,"a":0}'],
+    ['{"é":0,"a":0,"A":0,"1":0}', '{"1":0,"A":0,"a":0,"é":0}'],
+    ['{"1":0,"":0,"a":0}', '{"":0,"1":0,"a":0}'],
+    ['{"a":0,"__proto__":0,"A":0,"2":0}', '{"2":0,"A":0,"__proto__":0,"a":0}'],
+    ['{"__proto__":{"2":0,"10":0},"10":0}', '{"10":0,"__proto__":{"10":0,"2":0}}'],
+    ['{"100":0,"20":0,"3":0,"0":0}', '{"0":0,"100":0,"20":0,"3":0}'],
+    ['{"4294967295":0,"4294967294":0,"-1":0,"01":0,"1.5":0}', '{"-1":0,"01":0,"1.5":0,"4294967294":0,"4294967295":0}'],
+    ['{"\\uffff":0,"\\ud800\\udc00":0,"9":0}', '{"9":0,"\ud800\udc00":0,"\uffff":0}'],
+  ])("%s", (source, expected) => {
+    expect(canonicalizeJCS(JSON.parse(source))).toBe(expected);
+  });
+});
+
+describe("serialization is otherwise unchanged", () => {
+  /** Test-only frozen copy of canonicalize as it was before the key order fix. */
+  function frozenSortKeys(value: unknown): unknown {
+    if (typeof value === "number") return Object.is(value, -0) ? 0 : value;
+    if (Array.isArray(value)) return value.map(frozenSortKeys);
+    if (value !== null && typeof value === "object") {
+      const sorted: Record<string, unknown> = Object.create(null);
+      for (const key of Object.keys(value).sort()) sorted[key] = frozenSortKeys((value as Record<string, unknown>)[key]);
+      return sorted;
+    }
+    return value;
+  }
+  const frozen = (value: unknown) => JSON.stringify(frozenSortKeys(value));
+
+  let seed = 8785;
+  const random = (n: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor((seed / 2 ** 32) * n);
+  };
+  const pick = <T>(list: T[]) => list[random(list.length)]!;
+  const keys = ["", "a", "A", "b", "_", "é", "__proto__", "constructor", "toString", "-1", "01", "1.5", " 1", "a\nb", '"', "\\\\", "\ud800", "\uffff", "😀"];
+  const scalars = [null, true, false, 0, -0, 1, -1.5, 1e21, 1e-7, 2 ** 53, "", "x", "10", '"\\\\', "\u0000\u001f\u2028", "\ud800", "😀"];
+
+  function randomValue(depth: number): unknown {
+    const shape = depth > 3 ? 0 : random(3);
+    if (shape === 0) return pick<unknown>(scalars);
+    if (shape === 1) return Array.from({ length: random(5) }, () => randomValue(depth + 1));
+    return randomObject(depth);
+  }
+  function randomObject(depth: number): object {
+    return Object.fromEntries(Array.from({ length: random(7) }, () => [pick(keys), randomValue(depth + 1)]));
+  }
+
+  it("matches the previous output for 2,000 seeded objects without integer-like keys", () => {
+    for (let i = 0; i < 2000; i++) {
+      const value = randomObject(0);
+      expect(canonicalizeJCS(value)).toBe(frozen(value));
+    }
+  });
+
+  it("treats array holes and symbol values as before", () => {
+    for (const value of [[1, , 2], { a: [Symbol("s")], b: Symbol("s"), c: 1 }]) {
+      expect(canonicalizeJCS(value)).toBe(frozen(value));
+    }
   });
 });

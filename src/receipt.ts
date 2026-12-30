@@ -162,11 +162,11 @@ export function buildReceipt(input: BuildReceiptInput): Receipt {
 }
 
 /**
- * Recursively sorts object keys so JSON.stringify output is deterministic, and rejects
- * values that JSON.stringify would otherwise silently mangle into something else
- * (undefined dropped/nulled, NaN/Infinity turned into `null`, -0 printed as `0` but
- * distinct in `Object.is`) — any of which would let two logically different inputs
- * canonicalize to colliding digests.
+ * Recursively copies the value into its canonical shape, rejecting values that
+ * JSON.stringify would otherwise silently mangle into something else (undefined
+ * dropped/nulled, NaN/Infinity turned into `null`), any of which would let two logically
+ * different inputs canonicalize to colliding digests. `-0` is written as `0`, as RFC 8785
+ * requires.
  */
 function sortKeys(value: unknown): unknown {
   if (value === undefined) {
@@ -206,9 +206,28 @@ function sortKeys(value: unknown): unknown {
   return value;
 }
 
+/**
+ * Writes each object's members itself, in UTF-16 code unit order: JSON.stringify would list
+ * integer-like keys first, in numeric order, whatever order they were inserted in.
+ */
+function serialize(value: unknown): string | undefined {
+  if (Array.isArray(value)) {
+    return `[${Array.from(value, (item) => serialize(item) ?? "null").join(",")}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    const members: string[] = [];
+    for (const key of Object.keys(value).sort()) {
+      const member = serialize((value as Record<string, unknown>)[key]);
+      if (member !== undefined) members.push(`${JSON.stringify(key)}:${member}`);
+    }
+    return `{${members.join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
 /** Canonical JSON: sorted keys, no whitespace. Stable across field insertion order. */
 export function canonicalize(value: unknown): string {
-  return JSON.stringify(sortKeys(value));
+  return serialize(sortKeys(value)) as string;
 }
 
 export function sha256Hex(data: string | Uint8Array): string {
@@ -240,10 +259,10 @@ export function receiptDigest(receipt: Receipt): string {
  * v0.5: named alias of `canonicalize` for spec discoverability (x402-foundation/x402#2833
  * "canonical envelope defined via RFC 8785 JCS canonicalization"). For this package's
  * closed value domain — plain objects/arrays, strings, booleans, null, and finite
- * non-NaN/non-Infinity/non-(-0) numbers, everything else already thrown by `sortKeys`
- * above — sorted-key `JSON.stringify` output IS an RFC 8785 JSON Canonicalization Scheme
+ * non-NaN/non-Infinity numbers (`-0` is written as `0`), everything else already thrown by
+ * `sortKeys` above — `canonicalize` output IS an RFC 8785 JSON Canonicalization Scheme
  * serialization: (1) member-name ordering by UTF-16 code unit is JavaScript's default
- * string sort; (2) RFC 8785 mandates the ECMAScript Number::toString algorithm for
+ * string sort, and `serialize` writes the members in that order; (2) RFC 8785 mandates the ECMAScript Number::toString algorithm for
  * numbers, which is exactly what `JSON.stringify` already emits; (3) RFC 8785's string
  * encoding is the same mandatory-escape JSON string encoding `JSON.stringify` produces,
  * with no additional (locale/NFC) normalization required or performed. No separate JCS

@@ -35,7 +35,9 @@ string a verifier must special-case.
 
 **v0.6.0.** A new EIP-712 domain (`"0.6"`) whose seller signature covers `delivery.status`
 and the `goods` block (§3, §5). New signatures use it; `"0.3"` and `"0"` signatures still
-verify. The envelope shape, `scheme`, canonicalization and `envelopeDigest` are unchanged.
+verify. The envelope shape and `scheme` are unchanged. `envelopeDigest` changes only for
+receipts with a `__proto__` key or with number-like keys that were previously out of RFC 8785
+order.
 Verifiers older than 0.6.0 reject `"0.6"` signatures.
 
 ## 1. Canonical envelope
@@ -52,13 +54,14 @@ value derived from one, e.g. `PaymentRequirements`) is produced by `canonicalize
 library is used or required. For this package's closed value domain — plain objects,
 arrays, strings, booleans, `null`, and finite numbers (`-0` is written as `0`; everything else:
 `undefined`, `NaN`, `±Infinity`, `Date`, `Map`, `Set`, functions, non-plain-prototype
-objects — throws, see `sortKeys`) — a sorted-key `JSON.stringify` **is** an RFC
+objects — throws, see `sortKeys`) — the output of `canonicalize` **is** an RFC
 8785-conformant serialization, because:
 
 1. **Member ordering.** RFC 8785 §3.2.3 requires object members sorted by the UTF-16 code
    unit sequence of their names. JavaScript's default `Array.prototype.sort()` on strings
-   performs exactly this comparison; `sortKeys` sorts every object's keys this way at
-   every nesting depth (verified: `test/jcs.test.ts` "key ordering" cases, including a
+   performs exactly this comparison; `canonicalize` writes every object's members in this
+   order at every nesting depth, number-like names included (`"10"` before `"2"`), rather
+   than in `JSON.stringify`'s own property order (verified: `test/jcs.test.ts` "key ordering" cases, including a
    surrogate-pair vs. BMP-character ordering case where code-point order and code-unit
    order would disagree).
 2. **Number serialization.** RFC 8785 §3.2.2.3 mandates the ECMAScript
@@ -157,6 +160,7 @@ CounterSignV06(ReceiptV06 receipt,bytes sellerSig)
   present, else 32 zero bytes.
 - "Present" means the key exists and its value is not `null` (§5). A missing key and `null`
   therefore sign identically.
+- Number fields are signed by value; their JSON type is not fixed.
 - v0.6 requires `scheme`, `seller.erc8004_agent_id`, `payment.asset`, `payment.amount`,
   `payment.asset_address` (when the key is present), `request.method`, `request.ts`,
   `response.content_type`, `response.ts` and `delivery.status` (when the block is present) to

@@ -16,10 +16,16 @@ The seller signature now covers the delivery declaration and the goods block.
   do not cover `delivery` or `goods`.
 - **`signReceipt` and `countersignReceipt` now throw** on a delivery block without a non-empty
   string status, on goods that cannot be canonicalized, and on non-string values in signed
-  string fields.
+  string fields. A seller whose code passes the amount (or another signed string field) as a
+  non-string now gets no receipt recorded — the middleware still returns the response and
+  calls `onError`.
 - **Canonicalizer fix:** an own `__proto__` key was silently left out of the canonical form, and
   so out of every digest. It is now kept and hashed.
-- **The envelope shape is unchanged**: no new receipt field, same `envelopeDigest`.
+- **Key order fix:** number-like keys were written in numeric order (`"2"` before `"10"`).
+  They now follow RFC 8785 (`"10"` before `"2"`).
+- **The envelope shape is unchanged**: no new receipt field. `envelopeDigest` changes only for
+  receipts with a `__proto__` key or with number-like keys that were previously out of RFC 8785
+  order.
 - **Added** `signReceiptV03`, `countersignReceiptV03`, `getSellerSigDomain`, the
   `sellerSigDomain` and `deliverySigned` result fields, and the `requireSignedDelivery`
   verify option (default off).
