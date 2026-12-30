@@ -4,13 +4,21 @@
 
 The seller signature now covers the delivery declaration and the goods block.
 
+**Upgrade verifiers first:** verifiers older than 0.6.0 reject 0.6 signatures.
+`signReceiptV03` and `countersignReceiptV03` keep the previous format.
+
 - **New EIP-712 domain `"0.6"`.** Its struct is the 0.3 one plus `deliveryStatus` and
   `goodsHash` (sha256 of the canonical `goods` block). `signReceipt`, `countersignReceipt`
   and the middleware sign under it. Under it, changing the status or any goods field, or
   adding or removing either block, breaks the seller signature. A signed `"delivered"` is
   still only the seller's claim.
 - **Old receipts keep verifying.** 0.3 and legacy v0 signatures are accepted as before; they
-  do not cover `delivery` or `goods`. Verifiers older than 0.6.0 reject 0.6 signatures.
+  do not cover `delivery` or `goods`.
+- **`signReceipt` and `countersignReceipt` now throw** on a delivery block without a non-empty
+  string status, on goods that cannot be canonicalized, and on non-string values in signed
+  string fields.
+- **Canonicalizer fix:** an own `__proto__` key was silently left out of the canonical form, and
+  so out of every digest. It is now kept and hashed.
 - **The envelope shape is unchanged**: no new receipt field, same `envelopeDigest`.
 - **Added** `signReceiptV03`, `countersignReceiptV03`, `getSellerSigDomain`, the
   `sellerSigDomain` and `deliverySigned` result fields, and the `requireSignedDelivery`

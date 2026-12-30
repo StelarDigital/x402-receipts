@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { privateKeyToAccount } from "viem/accounts";
-import { buildReceipt, canonicalizeJCS, sha256Hex, type DeliveryInfo, type GoodsInfo, type Hex, type Receipt } from "../src/receipt.js";
+import { buildReceipt, canonicalizeJCS, envelopeDigest, sha256Hex, type DeliveryInfo, type GoodsInfo, type Hex, type Receipt } from "../src/receipt.js";
 import {
   countersignReceipt,
   countersignReceiptLegacyV0,
@@ -259,5 +259,83 @@ describe("domain reporting and requireSignedDelivery", () => {
     const signed = await countersignReceiptV03(await signReceiptV03(odd, SELLER_KEY), BUYER_KEY);
     expect(await getSellerSigDomain(signed, SELLER)).toBe("0.3");
     expect(await verifyBuyerCountersig(signed, BUYER)).toBe(true);
+  });
+});
+
+describe("a __proto__ key is part of the canonical form", () => {
+  const inject = (receipt: Receipt, anchor: string): Receipt =>
+    JSON.parse(JSON.stringify(receipt).replace(anchor, `${anchor}"__proto__":{"refund":"none"},`));
+
+  it("canonicalizeJCS keeps it", () => {
+    expect(canonicalizeJCS(JSON.parse('{"b":1,"__proto__":{"a":2}}'))).toBe('{"__proto__":{"a":2},"b":1}');
+  });
+
+  it.each(['"goods":{', '"summary":{', '"delivery":{', '"payment":{'])("added after %s changes envelopeDigest", async (anchor) => {
+    const signed = await signReceipt(build(goods, { status: "delivered" }), SELLER_KEY);
+    const changed = inject(signed, anchor);
+    expect(envelopeDigest(changed)).not.toBe(envelopeDigest(signed));
+  });
+
+  it.each(['"goods":{', '"summary":{'])("added after %s makes the v0.6 seller signature fail", async (anchor) => {
+    const signed = await both(build(goods, { status: "delivered" }));
+    const changed = inject(signed, anchor);
+    expect(await verifySellerSig(changed, SELLER)).toBe(false);
+    expect(await verifyBuyerCountersig(changed, BUYER)).toBe(false);
+    expect(await verifyReceipt(changed)).toMatchObject({ valid: false, deliverySigned: false });
+  });
+});
+
+describe("v0.6 requires JSON strings in signed string fields", () => {
+  const full = buildReceipt({
+    ...input,
+    payment: { ...input.payment, amount: "5000", asset_address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" },
+    delivery: { status: "delivered" },
+  });
+  /** The array of a string's UTF-8 bytes, which viem encodes exactly like the string. */
+  const bytesOf = (value: string) => Array.from(Buffer.from(value));
+
+  it("a number carrying the same bytes as the signed amount fails", async () => {
+    const signed = await both(full);
+    const changed = { ...signed, payment: { ...signed.payment, amount: 892350512 as unknown as string } };
+    expect(await verifySellerSig(changed, SELLER)).toBe(false);
+    expect(await verifyBuyerCountersig(changed, BUYER)).toBe(false);
+    expect((await verifyReceipt(changed)).errors).toContain("seller signature invalid");
+    await expect(signReceipt(changed, SELLER_KEY)).rejects.toThrow(
+      "v0.6 signing requires payment.amount to be a string, got number"
+    );
+  });
+
+  it.each([
+    ["scheme", (r: any) => (r.scheme = bytesOf(r.scheme))],
+    ["seller.erc8004_agent_id", (r: any) => (r.seller.erc8004_agent_id = bytesOf(r.seller.erc8004_agent_id))],
+    ["payment.asset", (r: any) => (r.payment.asset = bytesOf(r.payment.asset))],
+    ["payment.amount", (r: any) => (r.payment.amount = bytesOf(r.payment.amount))],
+    ["payment.asset_address", (r: any) => (r.payment.asset_address = bytesOf(r.payment.asset_address))],
+    ["request.method", (r: any) => (r.request.method = bytesOf(r.request.method))],
+    ["request.ts", (r: any) => (r.request.ts = bytesOf(r.request.ts))],
+    ["response.content_type", (r: any) => (r.response.content_type = bytesOf(r.response.content_type))],
+    ["response.ts", (r: any) => (r.response.ts = bytesOf(r.response.ts))],
+  ])("%s as another type fails to verify and to sign", async (name, change) => {
+    const signed = await both(full);
+    expect(await verifySellerSig(signed, SELLER)).toBe(true);
+    const changed = structuredClone(signed);
+    change(changed);
+    expect(await verifySellerSig(changed, SELLER)).toBe(false);
+    expect(await verifyBuyerCountersig(changed, BUYER)).toBe(false);
+    const message = `v0.6 signing requires ${name} to be a string`;
+    await expect(signReceipt(changed, SELLER_KEY)).rejects.toThrow(message);
+    await expect(countersignReceipt(changed, BUYER_KEY)).rejects.toThrow(message);
+  });
+
+  it("a null asset_address added to a receipt signed without one fails", async () => {
+    const signed = await signReceipt(build(), SELLER_KEY);
+    const changed = { ...signed, payment: { ...signed.payment, asset_address: null as unknown as string } };
+    expect(await verifySellerSig(changed, SELLER)).toBe(false);
+  });
+
+  it("v0.3 behaviour is unchanged", async () => {
+    const signed = await signReceiptV03(full, SELLER_KEY);
+    const changed = { ...signed, payment: { ...signed.payment, amount: 892350512 as unknown as string } };
+    expect(await getSellerSigDomain(changed, SELLER)).toBe("0.3");
   });
 });

@@ -432,7 +432,7 @@ version, not the scheme string.
   verifier confirm the receipt is bound to the exact terms the buyer was quoted, not a
   requirements object substituted after the fact. `verifyReceipt({ paymentRequirements
   })` recomputes and compares; mismatch fails. This binding holds only when the signature
-  verifies under the v0.3 domain; a legacy-domain signature does not cover the requirements
+  verifies under the v0.3 or v0.6 domain; a legacy-domain signature does not cover the requirements
   hash (SPEC.md §3).
 - **`delivery`** (`{ status: "delivered" | "failed" | "partial" }`, optional) — *why:*
   the other receipt fields don't say whether the delivery itself was successful (as opposed

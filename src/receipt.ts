@@ -196,7 +196,8 @@ function sortKeys(value: unknown): unknown {
     if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) {
       throw new Error("canonicalize: only plain objects and arrays are allowed");
     }
-    const sorted: Record<string, unknown> = {};
+    // No prototype, so an own "__proto__" key is kept and hashed like any other.
+    const sorted: Record<string, unknown> = Object.create(null);
     for (const key of Object.keys(value as Record<string, unknown>).sort()) {
       sorted[key] = sortKeys((value as Record<string, unknown>)[key]);
     }

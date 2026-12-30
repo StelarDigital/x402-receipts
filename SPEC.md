@@ -10,12 +10,14 @@ interpreted as in RFC 2119.
 
 ## 0. Version delta
 
-| | v0.3 (`baeffeb`) | v0.4 (`720b74d`–`c34ef8a`) | v0.5 (this document) |
+This document describes v0.6.0. The table records v0.3 to v0.5; v0.6.0 follows it.
+
+| | v0.3 (`baeffeb`) | v0.4 (`720b74d`–`c34ef8a`) | v0.5 |
 |---|---|---|---|
 | `payment_requirements_sha256` | added | unchanged | unchanged; canonicalization rules made explicit (§4) |
-| `delivery.status` | added | unchanged | unchanged; predicates enumerated explicitly (§5). **v0.5.2:** §5 case table, and the block stated to be outside both signatures (text only) |
+| `delivery.status` | added | unchanged | unchanged; predicates enumerated explicitly (§5). **v0.5.2:** §5 case table, and the block stated to be outside both signatures (text only; still true of `"0.3"` and legacy signatures) |
 | `asset_address` | added | unchanged | unchanged |
-| EIP-712 domain | versioned (`"0.3"`) | unchanged | unchanged (still `"0.3"` — the domain versions the *signature*, not the schema; see §1) |
+| EIP-712 domain | versioned (`"0.3"`) | unchanged | unchanged in v0.5 (`"0.3"`; the domain versions the *signature*, not the schema, see §1). v0.6.0 adds `"0.6"` |
 | canonicalization | ad hoc sorted-key JSON (`canonicalize`) | unchanged | formalized as RFC 8785 JCS (§1); `canonicalizeJCS`/`envelopeDigest` named aliases added, byte-identical output |
 | receipt delivery to a verifier | undocumented / header examples in README | unchanged | `extensions["delivery-receipt"]` is now the canonical placement; header carriage demoted to an explicitly documented projection (§2) |
 | batch anchoring | EAS `ANCHOR_SCHEMA` implemented, undocumented as a portable spec | unchanged | drafted here as a Foundation-ownable batch-envelope schema (§6) |
@@ -26,7 +28,8 @@ interpreted as in RFC 2119.
 | attester neutrality | not addressed | not addressed | **v0.5.1:** every signing role is a party to the transaction; an anchor is an existence bound, never an independent finding (§6.2) |
 
 `scheme` stays `"x402-receipts/v0"` in every version to date, including v0.5 — the schema
-version lives in the EIP-712 signing domain (`domainForV03`) and the npm package version,
+version lives in the EIP-712 signing domain (`domainForV06` for new signatures; `domainForV03`
+and the legacy `domainFor` still verify) and the npm package version,
 never in the `scheme` string, so a receipt's shape never has to be sniffed from a
 string a verifier must special-case.
 
@@ -47,7 +50,7 @@ building the EIP-712 typed-data message, not a different envelope.
 value derived from one, e.g. `PaymentRequirements`) is produced by `canonicalizeJCS`
 (`receipt.ts`), a named alias of the pre-existing `canonicalize`. No third-party JCS
 library is used or required. For this package's closed value domain — plain objects,
-arrays, strings, booleans, `null`, and finite numbers excluding `-0` (everything else:
+arrays, strings, booleans, `null`, and finite numbers (`-0` is written as `0`; everything else:
 `undefined`, `NaN`, `±Infinity`, `Date`, `Map`, `Set`, functions, non-plain-prototype
 objects — throws, see `sortKeys`) — a sorted-key `JSON.stringify` **is** an RFC
 8785-conformant serialization, because:
@@ -74,11 +77,11 @@ objects — throws, see `sortKeys`) — a sorted-key `JSON.stringify` **is** an 
    as **distinct** values and canonicalize to distinct JSON text
    (`test/jcs.test.ts` "NFC/NFD").
 
-`sortKeys`'s rejection of `-0`, `NaN`, `±Infinity`, `Date`, `Map`/`Set`, and `undefined`
+`sortKeys` writes `-0` as `0`, as RFC 8785 does. Its rejection of `NaN`, `±Infinity`, `Date`, `Map`/`Set`, and `undefined`
 is a *stricter* subset than generic RFC 8785 (which must define behavior for every
 IEEE-754 double an arbitrary JSON producer might emit) — this package's envelope schema
 never needs those values, so rejecting them outright removes a whole class of
-non-injective-serialization bugs (e.g. `-0` and `0` colliding, `undefined` being silently
+non-injective-serialization bugs (e.g. `NaN` turning into `null`, `undefined` being silently
 dropped by `JSON.stringify`) rather than requiring a canonicalization rule for them.
 
 **receiptDigest / envelopeDigest.** `receiptDigest(receipt) === envelopeDigest(receipt) ===
@@ -154,6 +157,10 @@ CounterSignV06(ReceiptV06 receipt,bytes sellerSig)
   present, else 32 zero bytes.
 - "Present" means the key exists and its value is not `null` (§5). A missing key and `null`
   therefore sign identically.
+- v0.6 requires `scheme`, `seller.erc8004_agent_id`, `payment.asset`, `payment.amount`,
+  `payment.asset_address` (when the key is present), `request.method`, `request.ts`,
+  `response.content_type`, `response.ts` and `delivery.status` (when the block is present) to
+  be JSON strings, and rejects the receipt otherwise, both when signing and when verifying.
 
 **What each domain covers.**
 
@@ -162,6 +169,8 @@ CounterSignV06(ReceiptV06 receipt,bytes sellerSig)
 | `"0.6"` | `ReceiptV06` | `scheme`, `sellerAgentId`, `payment` (incl. `asset_address`), `payment_requirements_sha256`, `request`, `response`, `delivery.status`, `goods` |
 | `"0.3"` | `ReceiptV03` | the same without `delivery.status` and `goods` |
 | `"0"` (legacy) | `Receipt` | `scheme`, `sellerAgentId`, `payment` without `asset_address`, `request` without `payment_requirements_sha256`, `response` |
+
+0.3 and legacy signatures do not fix the JSON type of string fields; check types before use.
 
 No domain covers `buyer` or `anchor`. `verifySellerSig`, `verifyBuyerCountersig` and
 `getSellerSigDomain` (which returns `"0.6"`, `"0.3"`, `"0"` or `null`) try `"0.6"`, then

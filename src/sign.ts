@@ -202,8 +202,28 @@ function v03Message(receipt: Receipt) {
   };
 }
 
+/** viem encodes a non-string in a `string` field as raw bytes, which can match the signed string. */
+function requireStrings(fields: Record<string, unknown>) {
+  for (const [name, value] of Object.entries(fields)) {
+    if (typeof value !== "string") {
+      throw new Error(`v0.6 signing requires ${name} to be a string, got ${value === null ? "null" : typeof value}`);
+    }
+  }
+}
+
 function v06Message(receipt: Receipt) {
-  const { delivery, goods } = receipt;
+  const { payment, request, response, delivery, goods } = receipt;
+  requireStrings({
+    scheme: receipt.scheme,
+    "seller.erc8004_agent_id": receipt.seller.erc8004_agent_id,
+    "payment.asset": payment.asset,
+    "payment.amount": payment.amount,
+    ...(payment.asset_address === undefined ? {} : { "payment.asset_address": payment.asset_address }),
+    "request.method": request.method,
+    "request.ts": request.ts,
+    "response.content_type": response.content_type,
+    "response.ts": response.ts,
+  });
   let deliveryStatus = "";
   if (delivery !== undefined && delivery !== null) {
     // "" encodes "no delivery block", and a non-string can encode to the same bytes as a string.
