@@ -83,11 +83,10 @@ export type GoodsKind = "api-response" | "file" | "dataset" | "text" | "other";
  * bytes via body_sha256/bytes (see verifyGoodsAgainstBody in verify.ts). The binding
  * proves "these are the exact bytes the seller is describing" — it does NOT prove the
  * description/summary are truthful; they remain seller claims, same trust level as any
- * other unsigned metadata. `goods` is intentionally excluded from receiptCore/signing:
- * the seller signature already commits to response.body_sha256, and goods.body_sha256
- * must equal it, so the delivered bytes are authenticated either way. Description/
- * summary/preview riding alongside are NOT separately signed and can be swapped by
- * anyone relaying the receipt as long as body_sha256 still matches — see README
+ * signed seller statement. `goods` is not part of receiptCore. A v0.6-domain signature
+ * covers the whole block through `goodsHash`; v0.3 and legacy v0 signatures do not cover
+ * it, so under those anyone relaying the receipt can add, alter or remove it (verifyReceipt
+ * still requires an attached goods.body_sha256 to equal response.body_sha256). See README
  * "Goods on the receipt" for what this does and doesn't prove.
  */
 export interface GoodsInfo {
@@ -102,9 +101,10 @@ export interface GoodsInfo {
 export type DeliveryStatus = "delivered" | "failed" | "partial";
 
 /**
- * Optional (v0.3) seller-declared delivery outcome. Excluded from the seller signature
- * payload, same trust level as `goods` — see verify.ts deliveryStatusOk and
- * verifyReceipt's goods+delivery=failed check for what this does and doesn't prove.
+ * Optional (v0.3) seller-declared delivery outcome. A v0.6-domain signature covers
+ * `status`; v0.3 and legacy v0 signatures do not cover the block. Signed or not, it is the
+ * seller's claim — see verify.ts deliveryStatusOk and verifyReceipt's goods+delivery=failed
+ * check for what this does and doesn't prove.
  */
 export interface DeliveryInfo {
   status: DeliveryStatus;

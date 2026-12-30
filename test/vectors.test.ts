@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { buildReceipt, envelopeDigest, hashPaymentRequirements, sha256Hex, type DeliveryInfo, type GoodsInfo, type Receipt } from "../src/receipt.js";
 import { deliveryStatusOk, verifyAnchored, verifyGoodsAgainstBody, verifyReceipt } from "../src/verify.js";
 import { verifyInclusion, type MerkleProofStep } from "../src/merkle.js";
-import { countersignReceipt, countersignReceiptLegacyV0, signReceipt, signReceiptLegacyV0, verifyBuyerCountersig, verifySellerSig } from "../src/sign.js";
+import { countersignReceiptLegacyV0, countersignReceiptV03, signReceipt, signReceiptLegacyV0, signReceiptV03, verifyBuyerCountersig, verifySellerSig } from "../src/sign.js";
 import { verifyReceiptFull, verifySettlement, type SettlementClient, type SettlementTransaction, type SettlementTransactionReceipt } from "../src/settlement.js";
 
 const VECTORS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "vectors");
@@ -26,7 +26,7 @@ interface VectorFixture {
   batchLeaves?: string[];
   /** Present only on `valid-goods-no-declaration`: the synthetic response body. */
   body?: string;
-  /** Present only on `valid-delivery-rewritten-after-signing`: the digest before the rewrite. */
+  /** Present on vectors altered after signing: the digest before the change. */
   originalEnvelopeDigest?: string;
   mockOnChain: {
     status: "success" | "reverted";
@@ -48,6 +48,11 @@ const DIGESTS: Record<string, string> = {
   "valid-goods-no-declaration": "0044b9f22cb23e6070c39b2a215d17de6c06c8e273824b5f9207191bc0f4290c",
   "valid-declared-failed-no-goods": "b57517b76ae9507db3dd13ac699d9370efbc440f3ebcfc65d3718c2b22d2fd12",
   "valid-delivery-rewritten-after-signing": "6b5cdf092b79b99e849ebd96b909f6143adab83ca14e91eab92cc48e73277d31",
+  "v06-signed-delivered": "1624132530f794311bc0d3555b009e1bc2e7bb5f881d71fdbff06ea2824f6cdc",
+  "v06-signed-failed-no-goods": "94074b5b22ec2b292fb23b9a0cec52f5ba51aacb3bd36e47ec7244cca1a60553",
+  "v06-neg-status-rewritten": "33f7d25440dfd5878256d5ae1c03123158e5b2454a3f7b1676671ff31f3da658",
+  "v06-neg-delivery-stripped": "7df958331faad039a37c97c5094a6c9f49d3d724c4abc147367f3069c1703bcb",
+  "v06-neg-goods-swapped": "5ed43cf14274970fcd335579b36597e737e958988121527d61f2e2364e1423af",
 };
 
 /** The receipt as it existed when it was batched: the anchor block cannot commit to a root computed over a digest that already contains that root (SPEC.md §8). */
@@ -312,6 +317,49 @@ describe("v0.5.2 conformance vectors: delivery declaration (SPEC.md §5)", () =>
   });
 });
 
+describe("v0.6 conformance vectors: signed delivery (SPEC.md §3, §5)", () => {
+  async function verify(vector: VectorFixture, requireSignedDelivery = false) {
+    return verifyReceipt(vector.receipt, { sellerAddress: vector.vectorSellerAddress, requireSignedDelivery });
+  }
+
+  it.each([
+    ["v06-signed-delivered", true],
+    ["v06-signed-failed-no-goods", false],
+  ])("%s: valid, delivery covered by the seller signature, deliveryStatusOk %s", async (id, statusOk) => {
+    const vector = loadVector(id);
+    const result = await verify(vector, true);
+    expect(result).toEqual({ valid: true, errors: [], sellerSigDomain: "0.6", deliverySigned: true });
+    expect(deliveryStatusOk(vector.receipt)).toBe(statusOk);
+    if (vector.body) expect(verifyGoodsAgainstBody(vector.body, vector.receipt.goods!).ok).toBe(true);
+    const full = await verifyReceiptFull(vector.receipt, { sellerAddress: vector.vectorSellerAddress, client: mockClientFor(vector) });
+    expect(full.valid).toBe(true);
+  });
+
+  it.each([
+    ["v06-neg-status-rewritten", "v06-signed-failed-no-goods"],
+    ["v06-neg-delivery-stripped", "v06-signed-failed-no-goods"],
+    ["v06-neg-goods-swapped", "v06-signed-delivered"],
+  ])("%s: the seller signature fails", async (id, originalId) => {
+    const vector = loadVector(id);
+    const original = loadVector(originalId).receipt;
+    expect(vector.receipt.seller.sig).toBe(original.seller.sig);
+    expect(vector.originalEnvelopeDigest).toBe(envelopeDigest(original));
+    expect(await verifySellerSig(vector.receipt, vector.vectorSellerAddress)).toBe(false);
+    const result = await verify(vector);
+    expect(result.errors).toEqual(["seller signature invalid"]);
+    expect(result.valid).toBe(false);
+    expect(result.deliverySigned).toBe(false);
+  });
+
+  it("valid-delivery-rewritten-after-signing (v0.3): still valid, not deliverySigned, rejected when signed delivery is required", async () => {
+    const vector = loadVector("valid-delivery-rewritten-after-signing");
+    expect(await verify(vector)).toEqual({ valid: true, errors: [], sellerSigDomain: "0.3", deliverySigned: false });
+    const required = await verify(vector, true);
+    expect(required.valid).toBe(false);
+    expect(required.errors).toEqual(["delivery not covered by seller signature"]);
+  });
+});
+
 describe("SPEC.md §5: goods x delivery cases", () => {
   const SELLER = loadVector("pass-settled-delivered").vectorSellerAddress;
   const SELLER_KEY = `0x${"11".repeat(31)}aa` as const;
@@ -373,7 +421,7 @@ describe("SPEC.md §5: goods x delivery cases", () => {
   });
 
   it.each([
-    ["v0.3", signReceipt, countersignReceipt],
+    ["v0.3", signReceiptV03, countersignReceiptV03],
     ["legacy v0", signReceiptLegacyV0, countersignReceiptLegacyV0],
   ])("%s: adding, altering or removing delivery/goods invalidates neither signature", async (_, sign, countersign) => {
     const signed = await countersign(await sign(build(goods, { status: "failed" }), SELLER_KEY), BUYER_KEY);
@@ -432,7 +480,7 @@ describe("SPEC.md §3/§5: what a signature and valid: true leave unchecked", ()
   });
 
   it("v0.3 signatures cover both", async () => {
-    const signed = await countersignReceipt(await signReceipt(unbound(), SELLER_KEY), BUYER_KEY);
+    const signed = await countersignReceiptV03(await signReceiptV03(unbound(), SELLER_KEY), BUYER_KEY);
     const both = addBindings(signed);
     const assetOnly = { ...signed, payment: both.payment };
     const requirementsOnly = { ...signed, request: both.request };
@@ -443,7 +491,7 @@ describe("SPEC.md §3/§5: what a signature and valid: true leave unchecked", ()
   });
 
   it("valid is true with delivered on a 502, wrong goods.bytes/preview and an arbitrary anchor", async () => {
-    const signed = await signReceipt(
+    const signed = await signReceiptV03(
       { ...unbound(), response: { ...vector.receipt.response, status: 502 } },
       SELLER_KEY
     );

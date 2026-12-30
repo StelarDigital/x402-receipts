@@ -9,7 +9,8 @@ import {
   sha256Hex,
   verifyInclusion,
 } from "../dist/index.js";
-import { countersignReceipt, signReceipt } from "../dist/index.js";
+// Every vector up to the v0.6 block is signed under v0.3 so its bytes never change.
+import { countersignReceiptV03, signReceipt, signReceiptV03 } from "../dist/index.js";
 import { privateKeyToAccount } from "viem/accounts";
 
 // Fixed, publicly-labeled VECTOR-ONLY signing keys (never used for any real receipt;
@@ -79,7 +80,7 @@ function write(name, obj) {
     seller_agent_id: `erc8004:8453:${REAL_PAYEE}`,
     delivery: { status: "delivered" },
   });
-  const signed = await signReceipt(receipt, VECTOR_SELLER_KEY);
+  const signed = await signReceiptV03(receipt, VECTOR_SELLER_KEY);
 
   write("pass-settled-delivered", {
     id: "pass-settled-delivered",
@@ -137,7 +138,7 @@ function write(name, obj) {
     },
     delivery: { status: "failed" },
   });
-  const signed = await signReceipt(receipt, VECTOR_SELLER_KEY);
+  const signed = await signReceiptV03(receipt, VECTOR_SELLER_KEY);
 
   write("neg-funded-not-delivered", {
     id: "neg-funded-not-delivered",
@@ -190,7 +191,7 @@ function write(name, obj) {
     seller_agent_id: `erc8004:8453:${REAL_PAYEE}`,
     delivery: { status: "delivered" },
   });
-  const signed = await signReceipt(receipt, VECTOR_SELLER_KEY);
+  const signed = await signReceiptV03(receipt, VECTOR_SELLER_KEY);
 
   write("neg-delivered-not-settled", {
     id: "neg-delivered-not-settled",
@@ -242,7 +243,7 @@ function write(name, obj) {
     seller_agent_id: `erc8004:8453:${REAL_PAYEE}`,
     delivery: { status: "delivered" },
   });
-  const signed = await signReceipt(receipt, VECTOR_SELLER_KEY);
+  const signed = await signReceiptV03(receipt, VECTOR_SELLER_KEY);
 
   write("neg-settled-to-expected-solver-mismatch", {
     id: "neg-settled-to-expected-solver-mismatch",
@@ -267,7 +268,7 @@ function write(name, obj) {
 //
 // The four vectors above all carry `buyer.countersig: null` and `anchor: null`, so a
 // suite-wide PASS only ever meant "seller-signature tier". These three exercise the two
-// tiers that were shipped-but-unexercised (`countersignReceipt`, `verifyInclusion` /
+// tiers that were shipped-but-unexercised (`countersignReceiptV03`, `verifyInclusion` /
 // `verifyAnchored`): one PASS twin that is countersigned AND anchored, and two negatives
 // that fail exactly one of those two predicates each.
 // ---------------------------------------------------------------------------
@@ -309,7 +310,7 @@ async function buildTier2Signed() {
     seller_agent_id: `erc8004:8453:${REAL_PAYEE}`,
     delivery: { status: "delivered" },
   });
-  return signReceipt(receipt, VECTOR_SELLER_KEY);
+  return signReceiptV03(receipt, VECTOR_SELLER_KEY);
 }
 
 const MOCK_MATCHING_REAL_TX = {
@@ -339,7 +340,7 @@ const SYNTHETIC_ANCHOR_TX = "0x" + "a5".repeat(32);
 // ---------------------------------------------------------------------------
 {
   const signed = await buildTier2Signed();
-  const countersigned = await countersignReceipt(signed, VECTOR_BUYER_KEY);
+  const countersigned = await countersignReceiptV03(signed, VECTOR_BUYER_KEY);
 
   // The merkle leaf is the envelope digest of the receipt in its PRE-ANCHOR state: the
   // anchor block cannot commit to a root computed over a digest that already contains
@@ -383,7 +384,7 @@ const SYNTHETIC_ANCHOR_TX = "0x" + "a5".repeat(32);
 // ---------------------------------------------------------------------------
 {
   const signed = await buildTier2Signed();
-  const countersigned = await countersignReceipt(signed, VECTOR_IMPOSTOR_KEY);
+  const countersigned = await countersignReceiptV03(signed, VECTOR_IMPOSTOR_KEY);
 
   write("neg-countersig-not-payer", {
     id: "neg-countersig-not-payer",
@@ -404,7 +405,7 @@ const SYNTHETIC_ANCHOR_TX = "0x" + "a5".repeat(32);
 // ---------------------------------------------------------------------------
 {
   const signed = await buildTier2Signed();
-  const countersigned = await countersignReceipt(signed, VECTOR_BUYER_KEY);
+  const countersigned = await countersignReceiptV03(signed, VECTOR_BUYER_KEY);
   const absentLeaf = envelopeDigest(countersigned);
 
   // A batch this receipt is genuinely NOT part of: every leaf is some other receipt's
@@ -457,7 +458,7 @@ const SYNTHETIC_ANCHOR_TX = "0x" + "a5".repeat(32);
 // verifyReceiptFull. None is a leaf of any batch above, so those roots are unchanged.
 // ---------------------------------------------------------------------------
 
-async function buildDeclarationSigned({ status, bodySha256, latencyMs, goods, delivery }) {
+async function buildDeclarationSigned({ status, bodySha256, latencyMs, goods, delivery, sign = signReceiptV03 }) {
   const requirements = {
     payTo: REAL_PAYEE,
     amount: REAL_AMOUNT,
@@ -494,7 +495,7 @@ async function buildDeclarationSigned({ status, bodySha256, latencyMs, goods, de
     goods,
     delivery,
   });
-  return signReceipt(receipt, VECTOR_SELLER_KEY);
+  return sign(receipt, VECTOR_SELLER_KEY);
 }
 
 {
@@ -560,6 +561,91 @@ async function buildDeclarationSigned({ status, bodySha256, latencyMs, goods, de
     originalEnvelopeDigest: envelopeDigest(signed),
     receipt: rewritten,
   });
+}
+
+// ---------------------------------------------------------------------------
+// v0.6 vectors (SPEC.md §3, §5): the seller signature covers delivery.status and goods.
+// ---------------------------------------------------------------------------
+
+function writeV06(id, description, predicate, receipt, extra = {}) {
+  write(id, {
+    id,
+    description,
+    predicate,
+    vectorSellerAddress: sellerAddr,
+    vectorBuyerAddress: buyerAddr,
+    mockOnChain: MOCK_MATCHING_REAL_TX,
+    ...extra,
+    receipt,
+  });
+}
+
+const V06_REJECTED =
+  "verifySellerSig(receipt,vectorSellerAddress) === false AND verifyReceipt(receipt,{sellerAddress:vectorSellerAddress}).valid === false with an error matching /seller signature invalid/ AND deliverySigned === false";
+
+{
+  const body = '{"vector":"v06-signed-delivered"}';
+  const delivered = await buildDeclarationSigned({
+    status: 200,
+    bodySha256: sha256Hex(body),
+    latencyMs: 296,
+    goods: {
+      description: "synthetic vector body",
+      kind: "api-response",
+      summary: { symbol: "SOL-USD" },
+      body_sha256: sha256Hex(body),
+      bytes: Buffer.byteLength(body, "utf8"),
+      preview: body,
+    },
+    delivery: { status: "delivered" },
+    sign: signReceipt,
+  });
+  writeV06(
+    "v06-signed-delivered",
+    "Seller-signed under the v0.6 domain: delivery.status=delivered and the goods block are covered by seller.sig. A signed \"delivered\" is the seller's claim, not evidence that the buyer received anything. Real settled tx reused from the PASS vector; the response body is synthetic and recorded as body.",
+    "verifyReceipt(receipt,{sellerAddress:vectorSellerAddress,requireSignedDelivery:true}).valid === true AND deliverySigned === true AND deliveryStatusOk(receipt) === true",
+    delivered,
+    { body }
+  );
+
+  const failed = await buildDeclarationSigned({
+    status: 502,
+    bodySha256: sha256Hex("upstream timeout"),
+    latencyMs: 30000,
+    delivery: { status: "failed" },
+    sign: signReceipt,
+  });
+  writeV06(
+    "v06-signed-failed-no-goods",
+    "Seller-signed under the v0.6 domain with delivery.status=failed and no goods. The receipt is valid and the failed declaration is covered by seller.sig.",
+    "verifyReceipt(receipt,{sellerAddress:vectorSellerAddress,requireSignedDelivery:true}).valid === true AND deliverySigned === true AND deliveryStatusOk(receipt) === false",
+    failed
+  );
+
+  writeV06(
+    "v06-neg-status-rewritten",
+    "v06-signed-failed-no-goods with delivery.status rewritten from failed to delivered after signing.",
+    V06_REJECTED,
+    { ...failed, delivery: { status: "delivered" } },
+    { originalEnvelopeDigest: envelopeDigest(failed) }
+  );
+
+  const { delivery: _removed, ...stripped } = failed;
+  writeV06(
+    "v06-neg-delivery-stripped",
+    "v06-signed-failed-no-goods with the delivery block removed after signing.",
+    V06_REJECTED,
+    stripped,
+    { originalEnvelopeDigest: envelopeDigest(failed) }
+  );
+
+  writeV06(
+    "v06-neg-goods-swapped",
+    "v06-signed-delivered with goods.description and goods.summary swapped after signing. goods.body_sha256 is unchanged, so the goods binding check still passes and only the signature fails.",
+    V06_REJECTED,
+    { ...delivered, goods: { ...delivered.goods, description: "swapped description", summary: { symbol: "BTC-USD" } } },
+    { originalEnvelopeDigest: envelopeDigest(delivered) }
+  );
 }
 
 console.log("done");

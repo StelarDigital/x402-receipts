@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { buildReceipt, canonicalDigest, hashPaymentRequirements, type PaymentRequirements } from "../src/receipt.js";
 import {
-  countersignReceipt,
   countersignReceiptLegacyV0,
+  countersignReceiptV03,
   signReceipt,
+  signReceiptV03,
   signReceiptLegacyV0,
   verifyBuyerCountersig,
   verifySellerSig,
@@ -220,11 +221,11 @@ describe("asset_address: recognized / mismatch", () => {
 });
 
 describe("v0.3 EIP-712 domain/signature", () => {
-  it("signReceipt produces a v0.3 signature that verifies via verifySellerSig", async () => {
+  it("signReceiptV03 produces a v0.3 signature that verifies via verifySellerSig", async () => {
     const sellerKey = makeSellerKey();
     const input = sampleInput({ payment: { payee: addressOf(sellerKey) } as any });
     const receipt = buildReceipt(input);
-    const signed = await signReceipt(receipt, sellerKey);
+    const signed = await signReceiptV03(receipt, sellerKey);
 
     await expect(verifySellerSig(signed, addressOf(sellerKey))).resolves.toBe(true);
   });
@@ -235,8 +236,8 @@ describe("v0.3 EIP-712 domain/signature", () => {
     const receipt = buildReceipt(
       sampleInput({ payment: { payer: addressOf(buyerKey), payee: addressOf(sellerKey) } as any })
     );
-    const signed = await signReceipt(receipt, sellerKey);
-    const countersigned = await countersignReceipt(signed, buyerKey);
+    const signed = await signReceiptV03(receipt, sellerKey);
+    const countersigned = await countersignReceiptV03(signed, buyerKey);
 
     await expect(verifySellerSig(countersigned, addressOf(sellerKey))).resolves.toBe(true);
     await expect(verifyBuyerCountersig(countersigned, addressOf(buyerKey))).resolves.toBe(true);
@@ -249,7 +250,7 @@ describe("v0.3 EIP-712 domain/signature", () => {
       ...input,
       request: { ...input.request, payment_requirements_sha256: hashPaymentRequirements(sampleRequirements) },
     });
-    const signed = await signReceipt(receipt, sellerKey);
+    const signed = await signReceiptV03(receipt, sellerKey);
     const tampered = {
       ...signed,
       request: { ...signed.request, payment_requirements_sha256: hashPaymentRequirements({ ...sampleRequirements, amount: "1" }) },
@@ -288,7 +289,7 @@ describe("v0.3 EIP-712 domain/signature", () => {
     const sellerKey = makeSellerKey();
     const input = sampleInput({ payment: { payee: addressOf(sellerKey) } as any });
     const receipt = buildReceipt(input);
-    const signed = await signReceipt(receipt, sellerKey);
+    const signed = await signReceiptV03(receipt, sellerKey);
     // sanity: verifySellerSig still succeeds (v0.3 branch), proving the domain actually differs
     // from v0 rather than accidentally colliding.
     await expect(verifySellerSig(signed, addressOf(sellerKey))).resolves.toBe(true);

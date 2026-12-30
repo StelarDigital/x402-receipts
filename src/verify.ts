@@ -1,5 +1,5 @@
 import type { Address, GoodsInfo, PaymentRequirements, Receipt } from "./receipt.js";
-import { verifyBuyerCountersig, verifySellerSig } from "./sign.js";
+import { getSellerSigDomain, verifyBuyerCountersig, type SigDomain } from "./sign.js";
 import { verifyInclusion, type MerkleProofStep } from "./merkle.js";
 import { hashPaymentRequirements, receiptDigest, sha256Hex } from "./receipt.js";
 import { sanitizePreview } from "./middleware.js";
@@ -27,12 +27,23 @@ export interface VerifyReceiptOptions {
    * (additive: old receipts with no `payment_requirements_sha256` are unaffected).
    */
   paymentRequirements?: PaymentRequirements;
+  /**
+   * If true, a receipt whose seller signature does not cover `delivery` and `goods`
+   * (anything but the v0.6 domain) fails verification. Default false.
+   */
+  requireSignedDelivery?: boolean;
 }
 
 export interface VerifyReceiptResult {
   valid: boolean;
   errors: string[];
+  /** The domain seller.sig verified under, or null if it did not verify. */
+  sellerSigDomain: SigDomain | null;
+  /** True only when seller.sig verified under v0.6, which covers `delivery.status` and `goods`. */
+  deliverySigned: boolean;
 }
+
+const UNSIGNED_DELIVERY_ERROR = "delivery not covered by seller signature";
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -65,7 +76,8 @@ export async function verifyReceipt(
 ): Promise<VerifyReceiptResult> {
   const errors = isBasicallyWellFormed(receipt);
   if (errors.length > 0) {
-    return { valid: false, errors };
+    if (options.requireSignedDelivery) errors.push(UNSIGNED_DELIVERY_ERROR);
+    return { valid: false, errors, sellerSigDomain: null, deliverySigned: false };
   }
 
   const rejectSelfDeal = options.rejectSelfDeal ?? true;
@@ -74,13 +86,15 @@ export async function verifyReceipt(
   }
 
   const sellerAddress = options.sellerAddress ?? receipt.payment.payee;
-  let sellerOk = false;
+  let sellerSigDomain: SigDomain | null = null;
   try {
-    sellerOk = await verifySellerSig(receipt, sellerAddress);
+    sellerSigDomain = await getSellerSigDomain(receipt, sellerAddress);
   } catch (err) {
     errors.push(`seller signature check threw: ${errorMessage(err)}`);
   }
-  if (!sellerOk) errors.push("seller signature invalid");
+  if (sellerSigDomain === null) errors.push("seller signature invalid");
+  const deliverySigned = sellerSigDomain === "0.6";
+  if (options.requireSignedDelivery && !deliverySigned) errors.push(UNSIGNED_DELIVERY_ERROR);
 
   if (receipt.buyer.countersig) {
     const buyerAddress = options.buyerAddress ?? receipt.payment.payer;
@@ -117,7 +131,7 @@ export async function verifyReceipt(
     );
   }
 
-  return { valid: errors.length === 0, errors };
+  return { valid: errors.length === 0, errors, sellerSigDomain, deliverySigned };
 }
 
 /**

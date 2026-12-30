@@ -9,7 +9,7 @@ import {
   type GoodsInfo,
 } from "../src/receipt.js";
 import { verifyReceipt, verifyGoodsAgainstBody } from "../src/verify.js";
-import { signReceipt } from "../src/sign.js";
+import { signReceipt, signReceiptV03 } from "../src/sign.js";
 import { createReceiptMiddleware, sanitizePreview } from "../src/middleware.js";
 import { readLedger } from "../src/ledger.js";
 import { addressOf, makeSellerKey, sampleInput } from "./fixtures.js";
@@ -96,8 +96,8 @@ describe("goods attestation: build + canonicalize determinism", () => {
     const receiptWithoutGoods = buildReceipt(input);
     const receiptWithGoods = buildReceipt({ ...input, goods });
 
-    const signedWithout = await signReceipt(receiptWithoutGoods, sellerKey);
-    const signedWith = await signReceipt(receiptWithGoods, sellerKey);
+    const signedWithout = await signReceiptV03(receiptWithoutGoods, sellerKey);
+    const signedWith = await signReceiptV03(receiptWithGoods, sellerKey);
 
     expect(signedWith.seller.sig).toBe(signedWithout.seller.sig);
   });

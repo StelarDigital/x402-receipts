@@ -94,9 +94,10 @@ const body = await res.json();
 const receipt = receiptFromExtensions(body.extensions);
 
 // 3. Buyer checks the receipt's signature and checks the payment against Base. Base confirms
-//    the transfer only. The response hash is the seller's signed statement, and
-//    `delivery`/`goods` are not signed (SPEC.md §5).
-const check = await verifyReceiptFull(receipt, { rpcUrl: "https://mainnet.base.org" });
+//    the transfer only. The response hash and `delivery`/`goods` are the seller's signed
+//    statements; requireSignedDelivery refuses older signatures that leave the last two
+//    uncovered (SPEC.md §5).
+const check = await verifyReceiptFull(receipt, { rpcUrl: "https://mainnet.base.org", requireSignedDelivery: true });
 if (!check.valid) throw new Error(`bad receipt: ${check.errors.join(", ")}`);
 ```
 
@@ -132,11 +133,14 @@ exact request/response, and (if present) the key matching `payment.payer` counte
 acceptance of those signed fields and that seller signature." It does **not**, by itself,
 prove that the seller and buyer are different parties.
 
-**`valid` is not a delivery finding.** `delivery` and `goods` are not covered by
-`seller.sig` or `buyer.countersig`, so a party relaying a receipt can add, alter or remove
-either block without invalidating a signature. `valid: true` is therefore neither evidence
-that delivery succeeded nor evidence that the seller declared anything about delivery; see
-[SPEC.md §5](./SPEC.md) for what a consumer must check.
+**`valid` is not a delivery finding.** Since 0.6.0 the seller signature covers
+`delivery.status` and the `goods` block, so a party relaying a receipt cannot add, alter or
+remove them without breaking it. Receipts signed before 0.6.0 (the v0.3 and legacy domains)
+do not cover either block and still verify: check `deliverySigned` on the result, or pass
+`requireSignedDelivery: true`. A signed `"delivered"` is the seller's signed claim, not
+evidence that the buyer received anything. A 0.6 buyer countersignature over a 0.6 receipt
+puts both parties on the same delivery statement. See [SPEC.md §5](./SPEC.md) for what a
+consumer must check.
 
 **A seller who controls both the payer and payee address can fabricate a fully valid,
 fully countersigned receipt for a delivery that never happened to any real
@@ -325,9 +329,10 @@ on-chain cost, latency-to-anchored, what a verifier needs).
   digests — the raw request/response bodies are never stored in the receipt, only their
   fingerprints.
 - `seller.sig` is an EIP-712 signature over `scheme + payment + request + response +
-  seller.erc8004_agent_id`, produced with the seller's key.
+  seller.erc8004_agent_id + delivery.status + goods`, produced with the seller's key (v0.3
+  and legacy signatures do not cover `delivery` or `goods`; SPEC.md §3).
 - `buyer.countersig` is optional: an EIP-712 signature over the fields the seller signed
-  plus `seller.sig` (not `goods`, `delivery` or `anchor`), produced with the buyer's key,
+  plus `seller.sig` (not `anchor`), produced with the buyer's key,
   recording the buyer's acceptance of them.
 - `anchor` is populated once a batch containing this receipt has been posted on-chain
   (M2b — see "On-chain anchoring (EAS on Base)" and "Status" below; this library does
@@ -372,13 +377,13 @@ the `goods` block genuinely describes *these exact bytes* — not some other res
 **What this doesn't prove:** `goods.description` and `goods.summary` are seller
 *claims*, not independently verified facts. The hash binding proves "this description
 is talking about these bytes," not "this description is an honest characterization of
-those bytes." `goods` is deliberately excluded from the seller's EIP-712 signature
-payload (`receiptCore`) — the signature already commits to `response.body_sha256`, and
-`goods.body_sha256` is required to match it. Only that response hash is signed: a consumer
-can hash the bytes it holds and compare, which does not show that those bytes were
-delivered. `goods` fields stay purely additive and backwards-compatible (a
-receipt without `goods` canonicalizes identically to a pre-goods-feature receipt; the
-key is omitted entirely, not set to `null`).
+those bytes." A 0.6 `seller.sig` covers the whole `goods` block, so it is what the seller
+signed; under v0.3 and legacy signatures the block is unsigned and only
+`goods.body_sha256` is tied to the signed `response.body_sha256`. Either way a consumer can
+hash the bytes it holds and compare, which does not show that those bytes were delivered.
+`goods` fields stay purely additive and backwards-compatible (a receipt without `goods`
+canonicalizes identically to a pre-goods-feature receipt; the key is omitted entirely, not
+set to `null`).
 
 `goods` is optional everywhere: `buildReceipt` only attaches it when explicitly passed,
 and `createReceiptMiddleware` only computes it when a `goods` describer is configured
@@ -430,9 +435,10 @@ version, not the scheme string.
   verifies under the v0.3 domain; a legacy-domain signature does not cover the requirements
   hash (SPEC.md §3).
 - **`delivery`** (`{ status: "delivered" | "failed" | "partial" }`, optional) — *why:*
-  `seller.sig` doesn't say whether the delivery itself was successful (as opposed to just
-  "a response existed"), so this block lets a receipt declare it. **The block is not
-  covered by `seller.sig` or `buyer.countersig`.** `deliveryStatusOk(receipt)` gives an
+  the other receipt fields don't say whether the delivery itself was successful (as opposed
+  to just "a response existed"), so this block lets a receipt declare it. **A v0.3 signature
+  does not cover the block; a v0.6 signature covers its `status`** (see "v0.6 additions").
+  `deliveryStatusOk(receipt)` gives an
   explicit boolean (never throws; `true` when there is no `delivery` block);
   `verifyReceipt` additionally fails when `goods` is attached AND a `delivery` block is
   present AND its status is not `"delivered"`. `goods` with no `delivery` block does not
@@ -446,12 +452,20 @@ version, not the scheme string.
   closed if `asset_address` isn't a recognized contract for the claimed chain.
 - **Versioned EIP-712 domain** (`{ name: "x402-receipts", version: "0.3", chainId }`) —
   *why:* reviewers asked for a canonical, versioned signing domain/digest rather than an
-  implicit "v0" convention. New signatures (`signReceipt`/`countersignReceipt`) sign
-  under this domain with a typed struct that commits to payment (incl. `asset_address`) +
-  `payment_requirements_sha256` + request + response. `verifySellerSig`/
-  `verifyBuyerCountersig` try the v0.3 domain first, then fall back to the legacy v0
-  domain, so receipts signed before this release keep verifying with no changes on
-  either side.
+  implicit "v0" convention. Its typed struct commits to payment (incl. `asset_address`) +
+  `payment_requirements_sha256` + request + response. `signReceiptV03`/
+  `countersignReceiptV03` still produce it, and `verifySellerSig`/`verifyBuyerCountersig`
+  still accept it and the legacy v0 domain.
+
+## v0.6 additions
+
+- **Signed delivery.** `signReceipt`/`countersignReceipt` (and so
+  `createReceiptMiddleware`) sign under `{ name: "x402-receipts", version: "0.6", chainId }`,
+  whose struct adds `deliveryStatus` and `goodsHash` to the v0.3 one (SPEC.md §3).
+- **Old receipts keep verifying**, and the envelope shape and `envelopeDigest` are unchanged.
+  Verifiers older than 0.6.0 reject 0.6 signatures, so upgrade verifiers before signers.
+- **`verifyReceipt`** reports `sellerSigDomain` (`"0.6"`, `"0.3"`, `"0"` or `null`) and
+  `deliverySigned`, and takes `requireSignedDelivery`. `getSellerSigDomain` is exported.
 
 ## v0.5.1 additions
 
@@ -535,6 +549,7 @@ const receipt = buildReceipt({
   seller_agent_id: "erc8004:8453:0xSellerAgent...",
 });
 
+// Covers delivery.status and goods, when the receipt carries them.
 const signed = await signReceipt(receipt, sellerPrivateKey);
 // Optional, buyer-side:
 const countersigned = await countersignReceipt(signed, buyerPrivateKey);
@@ -549,6 +564,8 @@ const result = await verifyReceipt(signed, {
   // Defaults: sellerAddress = receipt.payment.payee, buyerAddress = receipt.payment.payer,
   // rejectSelfDeal = true (fails if payment.payer === payment.payee — see "Trust model").
   expectedBodySha256: sha256Hex(actualResponseBody),
+  // Refuse receipts whose seller signature leaves delivery/goods uncovered (pre-0.6).
+  requireSignedDelivery: true,
 });
 if (!result.valid) throw new Error(`bad receipt: ${result.errors.join(", ")}`);
 ```

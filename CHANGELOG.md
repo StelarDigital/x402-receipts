@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.0
+
+The seller signature now covers the delivery declaration and the goods block.
+
+- **New EIP-712 domain `"0.6"`.** Its struct is the 0.3 one plus `deliveryStatus` and
+  `goodsHash` (sha256 of the canonical `goods` block). `signReceipt`, `countersignReceipt`
+  and the middleware sign under it. Under it, changing the status or any goods field, or
+  adding or removing either block, breaks the seller signature. A signed `"delivered"` is
+  still only the seller's claim.
+- **Old receipts keep verifying.** 0.3 and legacy v0 signatures are accepted as before; they
+  do not cover `delivery` or `goods`. Verifiers older than 0.6.0 reject 0.6 signatures.
+- **The envelope shape is unchanged**: no new receipt field, same `envelopeDigest`.
+- **Added** `signReceiptV03`, `countersignReceiptV03`, `getSellerSigDomain`, the
+  `sellerSigDomain` and `deliverySigned` result fields, and the `requireSignedDelivery`
+  verify option (default off).
+- **Five new vectors** (`v06-*`); the ten earlier vector files are byte-identical.
+
 ## 0.5.3
 
 Wording only — **no code, spec, or vector change.**

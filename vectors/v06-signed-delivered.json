@@ -1,0 +1,66 @@
+{
+  "id": "v06-signed-delivered",
+  "description": "Seller-signed under the v0.6 domain: delivery.status=delivered and the goods block are covered by seller.sig. A signed \"delivered\" is the seller's claim, not evidence that the buyer received anything. Real settled tx reused from the PASS vector; the response body is synthetic and recorded as body.",
+  "predicate": "verifyReceipt(receipt,{sellerAddress:vectorSellerAddress,requireSignedDelivery:true}).valid === true AND deliverySigned === true AND deliveryStatusOk(receipt) === true",
+  "vectorSellerAddress": "0xC49Adc1ef48fC1D237d55379Fef7F3142cE22468",
+  "vectorBuyerAddress": "0x9643BCAA03e8c5774979001750b44f1D56D0273b",
+  "mockOnChain": {
+    "status": "success",
+    "blockNumber": 100,
+    "currentBlock": 103,
+    "transferLog": {
+      "contract": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "from": "0xe61Bd34fcEdF14E0b41B582166eed69E3a6deF89",
+      "to": "0x32d711C66dD1AD0c42D0cFe48e58ee5f2dE7c243",
+      "value": "5000"
+    }
+  },
+  "body": "{\"vector\":\"v06-signed-delivered\"}",
+  "receipt": {
+    "scheme": "x402-receipts/v0",
+    "payment": {
+      "chain_id": 8453,
+      "tx_hash": "0xdeb5872c039a88ae37b66ae490c0c8da9b6a4c652d84494ddcc9a05211d6cc80",
+      "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "asset_address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "amount": "5000",
+      "payer": "0xe61Bd34fcEdF14E0b41B582166eed69E3a6deF89",
+      "payee": "0x32d711C66dD1AD0c42D0cFe48e58ee5f2dE7c243"
+    },
+    "request": {
+      "method": "GET",
+      "url_hash": "84d14f74996f93224e9e9db28ff4a39b5cc45b443486a3bb2c5bf0f3546ab7d8",
+      "params_hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "ts": "2026-07-11T21:03:55Z",
+      "payment_requirements_sha256": "40f3423d4e602c7324d45d51cd273fb238266ee08fef7d9ace34132a7a9b5a2c"
+    },
+    "response": {
+      "status": 200,
+      "body_sha256": "7f4b0a1f286dc6730f59c48f614b84035bbd5303532e3d96a9e1d214e815b113",
+      "content_type": "application/json",
+      "ts": "2026-07-11T21:03:55Z",
+      "latency_ms": 296
+    },
+    "seller": {
+      "erc8004_agent_id": "erc8004:8453:0x32d711C66dD1AD0c42D0cFe48e58ee5f2dE7c243",
+      "sig": "0xe3b3f871c2f68551bdb16d645d657c6ccbea1c05ad53b4bba6d9fc0afed29a670b5ab31bbdd2020d5f21bf5a2f054c22e913eff9c02002ebf2b5b2256aa3f4d01b"
+    },
+    "buyer": {
+      "countersig": null
+    },
+    "anchor": null,
+    "goods": {
+      "description": "synthetic vector body",
+      "kind": "api-response",
+      "summary": {
+        "symbol": "SOL-USD"
+      },
+      "body_sha256": "7f4b0a1f286dc6730f59c48f614b84035bbd5303532e3d96a9e1d214e815b113",
+      "bytes": 33,
+      "preview": "{\"vector\":\"v06-signed-delivered\"}"
+    },
+    "delivery": {
+      "status": "delivered"
+    }
+  }
+}

@@ -1,4 +1,4 @@
-# x402-receipts SPEC — v0.5.2
+# x402-receipts SPEC — v0.6.0
 
 Normative specification for the receipt envelope, canonicalization, extension-response
 placement, verification predicates, and the draft EAS batch-anchor schema. Written in
@@ -29,6 +29,11 @@ interpreted as in RFC 2119.
 version lives in the EIP-712 signing domain (`domainForV03`) and the npm package version,
 never in the `scheme` string, so a receipt's shape never has to be sniffed from a
 string a verifier must special-case.
+
+**v0.6.0.** A new EIP-712 domain (`"0.6"`) whose seller signature covers `delivery.status`
+and the `goods` block (§3, §5). New signatures use it; `"0.3"` and `"0"` signatures still
+verify. The envelope shape, `scheme`, canonicalization and `envelopeDigest` are unchanged.
+Verifiers older than 0.6.0 reject `"0.6"` signatures.
 
 ## 1. Canonical envelope
 
@@ -120,21 +125,53 @@ A verifier:
 - MAY use the header as the sole source only when the body is genuinely unavailable
   (documented exception, not the default path).
 
-## 3. Signing (unchanged from v0.3)
+## 3. Signing
 
-`seller.sig` is an EIP-712 signature (`domainForV03`, `{ name: "x402-receipts", version:
-"0.3", chainId }`) over a typed struct (`v03Message`) committing to `scheme` +
-`sellerAgentId` + `payment` (including `assetAddress`) + `paymentRequirementsHash` +
-`request` + `response`. This is unchanged in v0.5: the canonical-envelope work in this
-document is about the *digest/serialization* of the full receipt (used for the merkle
-leaf and content-addressing), not the EIP-712 signing domain, which already had its own
-versioned, explicitly-typed-and-hashed struct as of v0.3. `verifySellerSig`/
-`verifyBuyerCountersig` try v0.3 first, then fall back to the legacy v0 domain, unchanged.
-`buyer.countersig` commits to the same fields plus `seller.sig`. The legacy v0 struct has no
-`assetAddress` and no `paymentRequirementsHash`: when a signature verifies only under the
-legacy domain, `payment.asset_address` and `request.payment_requirements_sha256` are not
-covered by it and can be added or changed without invalidating it.
-Neither the v0.3 struct nor the legacy v0 struct includes `goods` or `delivery` (§5).
+`seller.sig` and `buyer.countersig` are EIP-712 signatures. New signatures
+(`signReceipt`, `countersignReceipt`) use the v0.6 domain.
+
+**v0.6 domain:** `{ name: "x402-receipts", version: "0.6", chainId: payment.chain_id }`
+(no `verifyingContract`, no `salt`).
+
+**v0.6 types** (`primaryType` `ReceiptV06` for `seller.sig`, `CounterSignV06` for
+`buyer.countersig`):
+
+```
+ReceiptV06(string scheme,string sellerAgentId,PaymentV03 payment,bytes32 paymentRequirementsHash,Request request,Response response,string deliveryStatus,bytes32 goodsHash)
+PaymentV03(uint256 chainId,bytes32 txHash,string asset,string amount,address payer,address payee,string assetAddress)
+Request(string method,bytes32 urlHash,bytes32 paramsHash,string ts)
+Response(uint256 status,bytes32 bodySha256,string contentType,string ts,uint256 latencyMs)
+CounterSignV06(ReceiptV06 receipt,bytes sellerSig)
+```
+
+- `sellerAgentId` is `seller.erc8004_agent_id`. The other fields of `PaymentV03`, `Request`
+  and `Response` are the camel-case forms of the envelope fields. An absent `assetAddress`
+  is `""`; an absent `paymentRequirementsHash` is 32 zero bytes.
+- `deliveryStatus` is `delivery.status` when the `delivery` block is present, else `""`. A
+  present block whose `status` is not a non-empty string cannot be signed, and does not
+  verify, under v0.6. Only `status` is covered: any other key in `delivery` is not.
+- `goodsHash` is the sha256 of `canonicalizeJCS(goods)` (§1) when the `goods` block is
+  present, else 32 zero bytes.
+- "Present" means the key exists and its value is not `null` (§5). A missing key and `null`
+  therefore sign identically.
+
+**What each domain covers.**
+
+| domain | struct | covers |
+|---|---|---|
+| `"0.6"` | `ReceiptV06` | `scheme`, `sellerAgentId`, `payment` (incl. `asset_address`), `payment_requirements_sha256`, `request`, `response`, `delivery.status`, `goods` |
+| `"0.3"` | `ReceiptV03` | the same without `delivery.status` and `goods` |
+| `"0"` (legacy) | `Receipt` | `scheme`, `sellerAgentId`, `payment` without `asset_address`, `request` without `payment_requirements_sha256`, `response` |
+
+No domain covers `buyer` or `anchor`. `verifySellerSig`, `verifyBuyerCountersig` and
+`getSellerSigDomain` (which returns `"0.6"`, `"0.3"`, `"0"` or `null`) try `"0.6"`, then
+`"0.3"`, then `"0"`. `buyer.countersig` commits to the fields of the struct of the domain it
+was signed under, plus `seller.sig`. When a signature verifies only under the legacy domain,
+`payment.asset_address` and `request.payment_requirements_sha256` are not covered by it and
+can be added or changed without invalidating it.
+
+`signReceiptV03`/`countersignReceiptV03` and
+`signReceiptLegacyV0`/`countersignReceiptLegacyV0` produce the older signatures.
 
 ## 4. `payment_requirements_sha256` canonicalization rules
 
@@ -159,8 +196,8 @@ enumerates every fail-closed condition normatively:
 
 **Delivery declaration** (the "delivery truth" of this section's title) — "what does this
 receipt, as presented, declare about delivery?" (`verifyReceipt`, `deliveryStatusOk`,
-`verify.ts`). Neither function finds that a delivery happened, and neither `delivery` nor
-`goods` is signed (see "Neither block is signed" below).
+`verify.ts`). Neither function finds that a delivery happened. Whether `delivery` and `goods`
+are signed depends on the signing domain (see "Which signatures cover the two blocks" below).
 
 A block is **absent** when its key is missing from the receipt or its value is JSON `null`
 (`Receipt` types both blocks as optional and nullable, and the reference verifier treats the
@@ -205,38 +242,52 @@ status (vector `valid-goods-no-declaration`).
 required blocks present; payer and payee differ (unless the caller disables that check);
 `seller.sig` verifies for the expected signer over the fields its domain covers (§3);
 `buyer.countersig`, if present, verifies for the expected buyer; neither goods rule above
-failed; and no caller-supplied check failed. It does not mean the receipt is consistent in
+failed; and no caller-supplied check (including `requireSignedDelivery`) failed. It does not mean the receipt is consistent in
 any other respect: `verifyReceipt` does not compare `delivery` with `response.status`, and
 does not check `goods.bytes`, `goods.preview` or `anchor`. It is **not** evidence that
 delivery succeeded. `valid: true` with
 `deliveryStatusOk: false` is a legitimate outcome: a receipt that declares a failed
 delivery and has no `goods` attached (vector `valid-declared-failed-no-goods`).
 
-**Neither block is signed.** `delivery` and `goods` are **not** covered by `seller.sig` or
-`buyer.countersig`, under either signing domain (§3 lists what the signatures commit to). So
-`valid: true` is neither evidence that delivery succeeded nor evidence that the seller
-declared anything about delivery. A party relaying the receipt can add, alter or remove
-either block without invalidating a signature. The consistency rule therefore checks only
-that those two blocks, as presented, do not contradict each other: removing the `delivery`
-block sidesteps it, and so does rewriting its `status` to `"delivered"` (vector
-`valid-delivery-rewritten-after-signing`).
+**Which signatures cover the two blocks.** Under a v0.6 `seller.sig`, `delivery.status` and
+the whole `goods` block are covered by it, and by `buyer.countersig` through it (the
+countersignature commits to `seller.sig`). Changing the status, changing any `goods` field,
+or adding or removing either block makes the seller signature fail. `verifyReceipt` then
+returns `deliverySigned: true` only if that signature verified.
 
-What the signature does hold: `seller.sig` covers `response.body_sha256`, and
-`verifyReceipt` requires an attached `goods.body_sha256` to equal it, so a `goods` block
-cannot point the receipt at different response bytes and still pass. Whether the bytes a
-consumer holds are those bytes is checked separately (`expectedBodySha256`,
-`verifyGoodsAgainstBody`). `goods.description` and `goods.summary` remain unsigned claims.
+Under a v0.3 or legacy v0 `seller.sig`, neither block is covered by `seller.sig` or by a
+countersignature of the same domain. So `valid: true` is then neither evidence that delivery
+succeeded nor evidence that the seller declared anything about delivery. A party relaying the
+receipt can add, alter or remove either block without invalidating a signature. The
+consistency rule checks only that those two blocks, as presented, do not contradict each
+other: removing the `delivery` block sidesteps it, and so does rewriting its `status` to
+`"delivered"` (vector `valid-delivery-rewritten-after-signing`). A buyer may countersign such
+a receipt under v0.6; that covers the two blocks as the buyer saw them and does not make them
+the seller's statement (`deliverySigned` stays `false`).
+
+**A signed "delivered" is the seller's signed claim, not evidence that the buyer received
+anything.** A v0.6 buyer countersignature over a v0.6 seller signature puts both parties on
+the same delivery statement; both are still parties to the transaction (§6.2).
+
+What every domain holds: `seller.sig` covers `response.body_sha256`, and `verifyReceipt`
+requires an attached `goods.body_sha256` to equal it, so a `goods` block cannot point the
+receipt at different response bytes and still pass. Whether the bytes a consumer holds are
+those bytes is checked separately (`expectedBodySha256`, `verifyGoodsAgainstBody`).
+`goods.description` and `goods.summary` remain seller claims, signed or not.
 
 **Consumer rule.** To rely on an affirmative delivery claim by the seller, a consumer:
 
-- MUST check that `delivery` is present and its `status` is `"delivered"`. `valid` alone is
-  not enough, and neither is `deliveryStatusOk` alone, which returns `true` on an absent
-  declaration.
-- MUST NOT treat a `delivery` declaration as the seller's claim on the strength of
-  `seller.sig` or `buyer.countersig`.
-- MUST obtain the receipt, or its `envelopeDigest`, from a source it trusts for that
-  purpose, for example directly from the seller over an authenticated channel; holding a
-  digest, it MUST check that the presented receipt matches it, at the same envelope state.
+- MUST check that `valid` is `true`, and that `delivery` is present with `status`
+  `"delivered"`. `valid` alone is not enough, and neither is `deliveryStatusOk` alone, which
+  returns `true` on an absent declaration.
+- MUST rely on the declaration as signed by the seller only when `deliverySigned` is `true`
+  (or `requireSignedDelivery: true` is set), with `sellerAddress` the seller's own address.
+  A `delivery` declaration MUST NOT be treated as the seller's claim on the strength of a
+  v0.3 or legacy v0 `seller.sig`, or of any `buyer.countersig`.
+- When `deliverySigned` is `false`, MUST obtain the receipt, or its `envelopeDigest`, from a
+  source it trusts for that purpose, for example directly from the seller over an
+  authenticated channel; holding a digest, it MUST check that the presented receipt matches
+  it, at the same envelope state.
 
 `envelopeDigest` covers the full envelope, `delivery` and `goods` included (§1), so a change
 to either block after a trusted digest was taken is detectable. The digest has to be of the
@@ -245,7 +296,7 @@ was added, does not match afterwards (compare like with like, as §8 does with
 `anchor: null`). A batch anchor (§6) can
 supply such a digest as a merkle leaf: recompute the leaf with `anchor: null` (§8) and check
 inclusion against a root read from the on-chain attestation itself, not from the receipt's
-`anchor` block, which is also unsigned. Pass that root to `verifyAnchored` as bare hex,
+`anchor` block, which is unsigned. Pass that root to `verifyAnchored` as bare hex,
 without the `0x` prefix. `verifyAnchored` takes the root as given and checks
 neither where it came from nor who attested it. A match shows only the existence bound of
 §6.2: a receipt with these exact fields, both blocks included, existed no later than that
@@ -410,8 +461,8 @@ Where an implementation binds an ERC-8183 attestation to an x402 settlement:
 by signing (§3). Because the envelope's `payment` block includes `tx_hash` (settlement
 proof) and the `request`/`response` blocks include `url_hash`/`params_hash`/`body_sha256`
 (request/response hashes), and `seller.sig` is an EIP-712 signature over
-`payment`+`payment_requirements_sha256`+`request`+`response` (§3, the "payee sig" ERC-8183
-asks for), `attestationHash = envelopeDigest(receipt)` transitively commits to all four
+`payment`+`payment_requirements_sha256`+`request`+`response` (and, under v0.6,
+`delivery.status`+`goods`; §3, the "payee sig" ERC-8183 asks for), `attestationHash = envelopeDigest(receipt)` transitively commits to all four
 things ERC-8183 binding requires in one value: settlement proof, request hash, response
 hash, and payee signature — without ERC-8183 needing to model any of them itself. An
 ERC-8183 consumer that has `attestationHash` and later obtains the full `Receipt` can
@@ -449,9 +500,10 @@ not strip `anchor` itself — the caller owns that step
 
 ## 9. Conformance vectors
 
-`vectors/` + `vectors/VECTORS.md`: ten vectors across two trust tiers: two PASS vectors;
-five negative vectors, each pinned to the single named predicate it must fail on; and three
-`valid-` vectors (v0.5.2) that pin what `valid: true` does not establish.
+`vectors/` + `vectors/VECTORS.md`: fifteen vectors across two trust tiers: two PASS vectors;
+five negative vectors, each pinned to the single named predicate it must fail on; three
+`valid-` vectors (v0.5.2) that pin what `valid: true` does not establish; and five `v06-`
+vectors (v0.6.0). The first ten are signed under v0.3.
 
 **Tier 1 — seller signature + settlement + delivery (v0.5).** One PASS vector
 (settlement truth holds and the receipt declares `"delivered"`, built from a real settled
@@ -466,11 +518,16 @@ block), `valid-declared-failed-no-goods` (declares `"failed"`, no `goods`), and
 `valid-delivery-rewritten-after-signing` (the second one's `delivery` rewritten to
 `"delivered"` under the same `seller.sig`, with a different `envelopeDigest`).
 
+**Signed delivery (v0.6.0, §3, §5).** `v06-signed-delivered` and
+`v06-signed-failed-no-goods` are valid with `deliverySigned: true`;
+`v06-neg-status-rewritten`, `v06-neg-delivery-stripped` and `v06-neg-goods-swapped` are
+altered after signing and fail the seller signature.
+
 **Tier 2 — buyer countersignature + anchor inclusion (v0.5.1).** Every tier-1 vector
 carries `buyer.countersig: null` and `anchor: null`, so a tier-1 PASS asserts the
 seller-signature tier and nothing above it. Tier 2 makes that boundary deliberate rather
 than an omission: `pass-countersigned-anchored` is the tier-1 PASS twin with
-`buyer.countersig` and `anchor` actually populated (real `countersignReceipt` output; real
+`buyer.countersig` and `anchor` actually populated (real `countersignReceiptV03` output; real
 `buildMerkleTree`/`getProof` root and proof over real envelope digests — the anchor's
 `base_tx` is synthetic and labeled as such, since posting an EAS attestation is a funded
 on-chain write, and per §6.2 the anchor is an existence bound either way).

@@ -1,6 +1,9 @@
 import { privateKeyToAccount } from "viem/accounts";
 import { verifyTypedData } from "viem";
-import type { Address, Hex, Receipt } from "./receipt.js";
+import { canonicalDigest, type Address, type Hex, type Receipt } from "./receipt.js";
+
+/** The EIP-712 domain version a signature verified under. */
+export type SigDomain = "0.6" | "0.3" | "0";
 
 const SELLER_TYPES = {
   Receipt: [
@@ -52,13 +55,22 @@ function domainFor(chainId: number) {
 
 /**
  * Versioned (v0.3) EIP-712 domain — the "canonical digest/domain" reviewers asked for
- * on x402-foundation/x402#2833. New signatures use this; verify tries it first, then
- * falls back to the legacy v0 domain so pre-v0.3 receipts keep verifying unchanged.
+ * on x402-foundation/x402#2833. Kept unchanged so v0.3 receipts still verify; verify
+ * tries it after v0.6 and before the legacy v0 domain.
  */
 function domainForV03(chainId: number) {
   return {
     name: "x402-receipts",
     version: "0.3",
+    chainId,
+  } as const;
+}
+
+/** v0.6 domain: new signatures use this, and its struct covers `delivery.status` and `goods`. */
+function domainForV06(chainId: number) {
+  return {
+    name: "x402-receipts",
+    version: "0.6",
     chainId,
   } as const;
 }
@@ -101,6 +113,25 @@ const COUNTERSIGN_V03_TYPES = {
   ...V03_TYPES,
   CounterSignV03: [
     { name: "receipt", type: "ReceiptV03" },
+    { name: "sellerSig", type: "bytes" },
+  ],
+};
+
+const V06_TYPES = {
+  ReceiptV06: [
+    ...V03_TYPES.ReceiptV03,
+    { name: "deliveryStatus", type: "string" },
+    { name: "goodsHash", type: "bytes32" },
+  ],
+  PaymentV03: PAYMENT_V03_FIELDS,
+  Request: SELLER_TYPES.Request,
+  Response: SELLER_TYPES.Response,
+} as const;
+
+const COUNTERSIGN_V06_TYPES = {
+  ...V06_TYPES,
+  CounterSignV06: [
+    { name: "receipt", type: "ReceiptV06" },
     { name: "sellerSig", type: "bytes" },
   ],
 };
@@ -171,8 +202,41 @@ function v03Message(receipt: Receipt) {
   };
 }
 
-/** Seller signs the receipt (payment + payment_requirements_sha256 + request + response binding), producing seller.sig. New signatures use the v0.3 domain (see domainForV03). */
+function v06Message(receipt: Receipt) {
+  const { delivery, goods } = receipt;
+  let deliveryStatus = "";
+  if (delivery !== undefined && delivery !== null) {
+    // "" encodes "no delivery block", and a non-string can encode to the same bytes as a string.
+    const status: unknown = delivery.status;
+    if (typeof status !== "string" || status === "") {
+      throw new Error("delivery.status must be a non-empty string");
+    }
+    deliveryStatus = status;
+  }
+  return {
+    ...v03Message(receipt),
+    deliveryStatus,
+    goodsHash: goods === undefined || goods === null ? ZERO_BYTES32 : toBytes32(canonicalDigest(goods)),
+  };
+}
+
+/** Seller signs the receipt (payment + payment_requirements_sha256 + request + response + delivery status + goods), producing seller.sig under the v0.6 domain. */
 export async function signReceipt(receipt: Receipt, privateKey: Hex): Promise<Receipt> {
+  const account = privateKeyToAccount(privateKey);
+  const sig = await account.signTypedData({
+    domain: domainForV06(receipt.payment.chain_id),
+    types: V06_TYPES,
+    primaryType: "ReceiptV06",
+    message: v06Message(receipt),
+  });
+  return {
+    ...receipt,
+    seller: { ...receipt.seller, sig },
+  };
+}
+
+/** Signs under the v0.3 domain, which does not cover `delivery` or `goods`; new integrations should use `signReceipt`. */
+export async function signReceiptV03(receipt: Receipt, privateKey: Hex): Promise<Receipt> {
   const account = privateKeyToAccount(privateKey);
   const sig = await account.signTypedData({
     domain: domainForV03(receipt.payment.chain_id),
@@ -187,9 +251,9 @@ export async function signReceipt(receipt: Receipt, privateKey: Hex): Promise<Re
 }
 
 /**
- * Signs under the legacy (v0) EIP-712 domain instead of v0.3. Exists so callers/tests
+ * Signs under the legacy (v0) EIP-712 domain instead of v0.6. Exists so callers/tests
  * can exercise the legacy-signature fallback path in `verifySellerSig`; new integrations
- * should use `signReceipt`, which now signs v0.3 by default.
+ * should use `signReceipt`, which signs v0.6.
  */
 export async function signReceiptLegacyV0(receipt: Receipt, privateKey: Hex): Promise<Receipt> {
   const account = privateKeyToAccount(privateKey);
@@ -206,7 +270,7 @@ export async function signReceiptLegacyV0(receipt: Receipt, privateKey: Hex): Pr
 }
 
 /**
- * Countersigns under the legacy (v0) EIP-712 domain instead of v0.3. Exists so
+ * Countersigns under the legacy (v0) EIP-712 domain instead of v0.6. Exists so
  * callers/tests can exercise the legacy-countersignature fallback path in
  * `verifyBuyerCountersig`; new integrations should use `countersignReceipt`.
  */
@@ -230,8 +294,29 @@ export async function countersignReceiptLegacyV0(receipt: Receipt, privateKey: H
   };
 }
 
-/** Buyer countersigns the seller-signed receipt (binds buyer's acceptance to the exact seller sig). New countersignatures use the v0.3 domain. */
+/** Buyer countersigns the seller-signed receipt (binds buyer's acceptance to the exact seller sig) under the v0.6 domain. */
 export async function countersignReceipt(receipt: Receipt, privateKey: Hex): Promise<Receipt> {
+  if (!receipt.seller.sig) {
+    throw new Error("cannot countersign a receipt with no seller signature");
+  }
+  const account = privateKeyToAccount(privateKey);
+  const countersig = await account.signTypedData({
+    domain: domainForV06(receipt.payment.chain_id),
+    types: COUNTERSIGN_V06_TYPES,
+    primaryType: "CounterSignV06",
+    message: {
+      receipt: v06Message(receipt),
+      sellerSig: receipt.seller.sig,
+    },
+  });
+  return {
+    ...receipt,
+    buyer: { countersig },
+  };
+}
+
+/** Countersigns under the v0.3 domain, which does not cover `delivery` or `goods`; new integrations should use `countersignReceipt`. */
+export async function countersignReceiptV03(receipt: Receipt, privateKey: Hex): Promise<Receipt> {
   if (!receipt.seller.sig) {
     throw new Error("cannot countersign a receipt with no seller signature");
   }
@@ -251,9 +336,31 @@ export async function countersignReceipt(receipt: Receipt, privateKey: Hex): Pro
   };
 }
 
-/** Verifies seller.sig: tries the v0.3 domain first, falls back to the legacy v0 domain so old receipts keep verifying. */
-export async function verifySellerSig(receipt: Receipt, sellerAddress: Address): Promise<boolean> {
-  if (!receipt.seller.sig) return false;
+/** A receipt the v0.6 struct cannot encode was not signed under it, so the older domains still get their turn. */
+async function verifiesAsV06(check: () => Promise<boolean>): Promise<boolean> {
+  try {
+    return await check();
+  } catch {
+    return false;
+  }
+}
+
+/** The domain seller.sig verifies under for `sellerAddress` (v0.6, then v0.3, then legacy v0), or null. */
+export async function getSellerSigDomain(receipt: Receipt, sellerAddress: Address): Promise<SigDomain | null> {
+  const signature = receipt.seller.sig;
+  if (!signature) return null;
+
+  const v06Ok = await verifiesAsV06(() =>
+    verifyTypedData({
+      address: sellerAddress,
+      domain: domainForV06(receipt.payment.chain_id),
+      types: V06_TYPES,
+      primaryType: "ReceiptV06",
+      message: v06Message(receipt),
+      signature,
+    })
+  );
+  if (v06Ok) return "0.6";
 
   const v03Ok = await verifyTypedData({
     address: sellerAddress,
@@ -261,23 +368,46 @@ export async function verifySellerSig(receipt: Receipt, sellerAddress: Address):
     types: V03_TYPES,
     primaryType: "ReceiptV03",
     message: v03Message(receipt),
-    signature: receipt.seller.sig,
+    signature,
   });
-  if (v03Ok) return true;
+  if (v03Ok) return "0.3";
 
-  return verifyTypedData({
+  const v0Ok = await verifyTypedData({
     address: sellerAddress,
     domain: domainFor(receipt.payment.chain_id),
     types: SELLER_TYPES,
     primaryType: "Receipt",
     message: sellerMessage(receipt),
-    signature: receipt.seller.sig,
+    signature,
   });
+  return v0Ok ? "0" : null;
 }
 
-/** Verifies buyer.countersig: tries the v0.3 domain first, falls back to the legacy v0 domain. */
+/** Verifies seller.sig under any of the three domains; see `getSellerSigDomain` for which one. */
+export async function verifySellerSig(receipt: Receipt, sellerAddress: Address): Promise<boolean> {
+  return (await getSellerSigDomain(receipt, sellerAddress)) !== null;
+}
+
+/** Verifies buyer.countersig: tries the v0.6 domain, then v0.3, then the legacy v0 domain. */
 export async function verifyBuyerCountersig(receipt: Receipt, buyerAddress: Address): Promise<boolean> {
-  if (!receipt.buyer.countersig || !receipt.seller.sig) return false;
+  const signature = receipt.buyer.countersig;
+  const sellerSig = receipt.seller.sig;
+  if (!signature || !sellerSig) return false;
+
+  const v06Ok = await verifiesAsV06(() =>
+    verifyTypedData({
+      address: buyerAddress,
+      domain: domainForV06(receipt.payment.chain_id),
+      types: COUNTERSIGN_V06_TYPES,
+      primaryType: "CounterSignV06",
+      message: {
+        receipt: v06Message(receipt),
+        sellerSig,
+      },
+      signature,
+    })
+  );
+  if (v06Ok) return true;
 
   const v03Ok = await verifyTypedData({
     address: buyerAddress,
@@ -286,9 +416,9 @@ export async function verifyBuyerCountersig(receipt: Receipt, buyerAddress: Addr
     primaryType: "CounterSignV03",
     message: {
       receipt: v03Message(receipt),
-      sellerSig: receipt.seller.sig,
+      sellerSig,
     },
-    signature: receipt.buyer.countersig,
+    signature,
   });
   if (v03Ok) return true;
 
@@ -299,8 +429,8 @@ export async function verifyBuyerCountersig(receipt: Receipt, buyerAddress: Addr
     primaryType: "CounterSign",
     message: {
       receipt: sellerMessage(receipt),
-      sellerSig: receipt.seller.sig,
+      sellerSig,
     },
-    signature: receipt.buyer.countersig,
+    signature,
   });
 }

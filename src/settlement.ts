@@ -329,6 +329,8 @@ export async function verifyReceiptFull(
   return {
     valid: receiptResult.valid && settlement.settled,
     errors: [...receiptResult.errors, ...settlement.errors],
+    sellerSigDomain: receiptResult.sellerSigDomain,
+    deliverySigned: receiptResult.deliverySigned,
     settlement,
   };
 }
