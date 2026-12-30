@@ -1,7 +1,7 @@
 {
   "name": "x402-receipts",
-  "version": "0.5.2",
-  "description": "Signed proof-of-delivery receipts for x402 machine-commerce sellers",
+  "version": "0.5.3",
+  "description": "Signed receipts for x402 machine-commerce sellers",
   "license": "Apache-2.0",
   "type": "module",
   "main": "dist/index.js",

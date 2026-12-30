@@ -1,6 +1,6 @@
 # x402-receipts
 
-Signed proof-of-delivery middleware for [x402](https://x402.org) machine-commerce sellers.
+Signed receipt middleware for [x402](https://x402.org) machine-commerce sellers. The seller's signature binds the payment to fingerprints of the request and the response.
 
 Normative spec (canonical envelope, extension-response placement, verification
 predicates, EAS batch-anchor schema draft, ERC-8183 binding): **[SPEC.md](./SPEC.md)**.
@@ -47,11 +47,9 @@ console.log(momentToText(moment));
 await sendTelegram({ botToken, chatId }, moment);
 ```
 
-This runs live in production today: [stelardigital.com/cha-ching](https://stelardigital.com/cha-ching).
-
 Coming: the x402'd badge — endpoints that pass conformance + issue receipts get the mark.
 
-On each settled payment, `x402-receipts` emits a dual-signable delivery receipt that
+On each settled payment, `x402-receipts` emits a dual-signable receipt that
 binds the payment to fingerprints of the exact request and response, appends it to a
 local append-only JSONL ledger, and batches receipt digests into merkle roots for cheap
 on-chain anchoring.
@@ -67,10 +65,10 @@ Coinbase's [CDP x402 SDK](https://docs.cdp.coinbase.com/x402/core-concepts/cdp-s
 the *paying* side: `CdpX402Client` and `createX402Server` pay for and gate x402 endpoints in
 a few lines, with CDP-managed wallets and a hosted facilitator, so there are no private keys
 to store. That settles the money — it proves a transfer happened, but says nothing about what
-the seller actually delivered for it. `x402-receipts` is the missing delivery-proof layer that
-rides on top: the same settled payment becomes a signed, verifiable proof-of-delivery receipt,
-bound to fingerprints of the exact request and response, that the buyer's agent can carry
-anywhere, and anyone can re-check its payment against Base.
+the seller answered with. `x402-receipts` is a receipt layer that rides on top: the same
+settled payment becomes a signed, verifiable receipt, bound to fingerprints of the exact
+request and response, that the buyer's agent can carry anywhere, and anyone can re-check its
+payment against Base.
 
 ```ts
 // illustrative integration (CDP side untested — issues/PRs welcome)
@@ -121,7 +119,7 @@ dispute process to fall back on. A receipt narrows the gap:
 - **Receipt** (this library): "for that tx, the seller states that a specific, hashed
   response answered a specific, hashed request, at this time — and signed that statement."
 
-The receipt is the delivery slip: the seller signs a commitment to exact request/response
+The receipt is a signed statement, not proof of delivery: the seller signs a commitment to exact request/response
 hashes, the buyer can optionally countersign to record acceptance, and batches of
 receipts can be anchored on-chain via a merkle root so any individual receipt can later
 be proven included in a specific, timestamped batch — without paying to post every
@@ -342,7 +340,7 @@ A receipt on its own carries a payment claim and a response body hash. Whether t
 settled is checked by `verifySettlement` / `verifyReceiptFull`, not `verifyReceipt`, and
 neither the claim nor the hash says anything human-readable about what was actually
 delivered. The optional `goods` block lets a seller declare what the payment bought,
-bound to the exact delivered bytes:
+bound to the response body by its hash:
 
 ```json
 {
@@ -364,8 +362,8 @@ bound to the exact delivered bytes:
 }
 ```
 
-**What this proves:** `goods.body_sha256` and `goods.bytes` are checked against the
-actual delivered body by `verifyGoodsAgainstBody` (recomputes sha256 + byte length, and
+**What this proves:** `goods.body_sha256` and `goods.bytes` are checked by
+`verifyGoodsAgainstBody` against the body you pass it (recomputes sha256 + byte length, and
 if `goods.preview` is non-null, checks it's a prefix of the sanitized body). This proves
 the `goods` block genuinely describes *these exact bytes* — not some other response.
 `verifyReceipt` additionally fails any receipt where `goods.body_sha256` doesn't equal

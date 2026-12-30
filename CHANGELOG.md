@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.3
+
+Wording only — **no code, spec, or vector change.**
+
+- **The README and the package description no longer describe the receipt as proof of
+  delivery.** The `delivery` and `goods` blocks are unsigned: neither is covered by
+  `seller.sig` or `buyer.countersig` (see SPEC.md §5).
+- **Removed an out-of-date line** and its link from the README.
+
 ## 0.5.2
 
 Response to a private interoperability report. **Docs and conformance vectors only — no
