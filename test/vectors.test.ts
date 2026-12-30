@@ -2,11 +2,11 @@ import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { envelopeDigest, type Receipt } from "../src/receipt.js";
-import { deliveryStatusOk, verifyAnchored, verifyReceipt } from "../src/verify.js";
+import { buildReceipt, envelopeDigest, sha256Hex, type DeliveryInfo, type GoodsInfo, type Receipt } from "../src/receipt.js";
+import { deliveryStatusOk, verifyAnchored, verifyGoodsAgainstBody, verifyReceipt } from "../src/verify.js";
 import { verifyInclusion, type MerkleProofStep } from "../src/merkle.js";
-import { verifySellerSig } from "../src/sign.js";
-import { verifySettlement, type SettlementClient, type SettlementTransaction, type SettlementTransactionReceipt } from "../src/settlement.js";
+import { countersignReceipt, countersignReceiptLegacyV0, signReceipt, signReceiptLegacyV0, verifyBuyerCountersig, verifySellerSig } from "../src/sign.js";
+import { verifyReceiptFull, verifySettlement, type SettlementClient, type SettlementTransaction, type SettlementTransactionReceipt } from "../src/settlement.js";
 
 const VECTORS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "vectors");
 
@@ -24,6 +24,10 @@ interface VectorFixture {
   decoyLeaf?: string;
   merkleProof?: MerkleProofStep[];
   batchLeaves?: string[];
+  /** Present only on `valid-goods-no-declaration`: the synthetic response body. */
+  body?: string;
+  /** Present only on `valid-delivery-rewritten-after-signing`: the digest before the rewrite. */
+  originalEnvelopeDigest?: string;
   mockOnChain: {
     status: "success" | "reverted";
     blockNumber: number;
@@ -41,6 +45,9 @@ const DIGESTS: Record<string, string> = {
   "pass-countersigned-anchored": "d9a835dfba19cb6da87f390a85ade40202f1281d9a2a2179ab2f0fc3841770bb",
   "neg-countersig-not-payer": "05264696dd2c53536b2b1d70ec03fcd9bf539984ba49127d5a4c67964bd73155",
   "neg-leaf-not-in-anchored-root": "e420aac6cbffef025e463af9c7bd10538dd01c5044aa2b80b7897ea48566e806",
+  "valid-goods-no-declaration": "0044b9f22cb23e6070c39b2a215d17de6c06c8e273824b5f9207191bc0f4290c",
+  "valid-declared-failed-no-goods": "b57517b76ae9507db3dd13ac699d9370efbc440f3ebcfc65d3718c2b22d2fd12",
+  "valid-delivery-rewritten-after-signing": "6b5cdf092b79b99e849ebd96b909f6143adab83ca14e91eab92cc48e73277d31",
 };
 
 /** The receipt as it existed when it was batched: the anchor block cannot commit to a root computed over a digest that already contains that root (SPEC.md §8). */
@@ -250,5 +257,147 @@ describe("v0.5.1 conformance vectors: countersignature + anchor-inclusion tier",
     // failure is the receipt's absence from the batch, not a malformed proof.
     expect(verifyInclusion(vector.decoyLeaf!, vector.merkleProof!, root)).toBe(true);
     expect(vector.batchLeaves![receipt.anchor!.leaf_index]).toBe(vector.decoyLeaf);
+  });
+});
+
+describe("v0.5.2 conformance vectors: delivery declaration (SPEC.md §5)", () => {
+  async function run(vector: VectorFixture) {
+    const sellerAddress = vector.vectorSellerAddress;
+    const client = mockClientFor(vector);
+    return {
+      receiptResult: await verifyReceipt(vector.receipt, { sellerAddress }),
+      settlement: await verifySettlement(vector.receipt, { client }),
+      full: await verifyReceiptFull(vector.receipt, { sellerAddress, client }),
+    };
+  }
+
+  it("valid-goods-no-declaration: goods with no delivery key is valid and makes no delivery claim", async () => {
+    const vector = loadVector("valid-goods-no-declaration");
+    expect(vector.receipt.goods).toBeTruthy();
+    expect(vector.receipt).not.toHaveProperty("delivery");
+    expect(verifyGoodsAgainstBody(vector.body!, vector.receipt.goods!).ok).toBe(true);
+
+    const { receiptResult, settlement, full } = await run(vector);
+    expect(receiptResult.errors).toEqual([]);
+    expect(receiptResult.valid).toBe(true);
+    expect(deliveryStatusOk(vector.receipt)).toBe(true);
+    expect(settlement.settled).toBe(true);
+    expect(full.valid).toBe(true);
+  });
+
+  it("valid-declared-failed-no-goods: valid is true while the receipt declares a failed delivery", async () => {
+    const vector = loadVector("valid-declared-failed-no-goods");
+    expect(vector.receipt).not.toHaveProperty("goods");
+    expect(vector.receipt.delivery).toEqual({ status: "failed" });
+
+    const { receiptResult, full } = await run(vector);
+    expect(receiptResult.errors).toEqual([]);
+    expect(receiptResult.valid).toBe(true);
+    expect(deliveryStatusOk(vector.receipt)).toBe(false);
+    expect(full.valid).toBe(true);
+  });
+
+  it("valid-delivery-rewritten-after-signing: the signature still passes; only the digest changes", async () => {
+    const vector = loadVector("valid-delivery-rewritten-after-signing");
+    const original = loadVector("valid-declared-failed-no-goods").receipt;
+    expect(vector.receipt).toEqual({ ...original, delivery: { status: "delivered" } });
+    expect(vector.originalEnvelopeDigest).toBe(envelopeDigest(original));
+
+    expect(await verifySellerSig(vector.receipt, vector.vectorSellerAddress)).toBe(true);
+    const { receiptResult, full } = await run(vector);
+    expect(receiptResult.valid).toBe(true);
+    expect(deliveryStatusOk(vector.receipt)).toBe(true);
+    expect(full.valid).toBe(true);
+    expect(envelopeDigest(vector.receipt)).not.toBe(vector.originalEnvelopeDigest);
+  });
+});
+
+describe("SPEC.md §5: goods x delivery cases", () => {
+  const SELLER = loadVector("pass-settled-delivered").vectorSellerAddress;
+  const SELLER_KEY = `0x${"11".repeat(31)}aa` as const;
+  const BUYER_KEY = `0x${"22".repeat(31)}bb` as const;
+  const base = loadVector("pass-settled-delivered").receipt;
+  const goods: GoodsInfo = {
+    description: "d",
+    kind: "api-response",
+    summary: null,
+    body_sha256: base.response.body_sha256,
+    bytes: 1,
+    preview: null,
+  };
+
+  function build(g?: GoodsInfo | null, d?: DeliveryInfo | null): Receipt {
+    return buildReceipt({
+      payment: base.payment,
+      request: base.request,
+      response: base.response,
+      seller_agent_id: base.seller.erc8004_agent_id,
+      goods: g,
+      delivery: d,
+    });
+  }
+
+  const cases: [boolean, DeliveryInfo["status"] | null, boolean, boolean][] = [
+    // goods attached, declared status, deliveryStatusOk, verifyReceipt valid
+    [false, null, true, true],
+    [false, "delivered", true, true],
+    [false, "failed", false, true],
+    [false, "partial", false, true],
+    [true, null, true, true],
+    [true, "delivered", true, true],
+    [true, "failed", false, false],
+    [true, "partial", false, false],
+  ];
+
+  it.each(cases)("goods attached=%s, status=%s", async (attached, status, statusOk, valid) => {
+    // "absent" is a missing key or null: both spellings of each absent block are run.
+    const goodsSpellings = attached ? [goods] : [undefined, null];
+    const deliverySpellings = status === null ? [undefined, null] : [{ status }];
+    for (const g of goodsSpellings) {
+      for (const d of deliverySpellings) {
+        const receipt = await signReceipt(build(g, d), SELLER_KEY);
+        expect(deliveryStatusOk(receipt)).toBe(statusOk);
+        expect((await verifyReceipt(receipt, { sellerAddress: SELLER })).valid).toBe(valid);
+      }
+    }
+  });
+
+  it("a missing key and null are different envelopes", () => {
+    expect(envelopeDigest(build(undefined, null))).not.toBe(envelopeDigest(build()));
+    expect(envelopeDigest(build(null))).not.toBe(envelopeDigest(build()));
+  });
+
+  it("goods bound to other response bytes fails", async () => {
+    const receipt = await signReceipt(build({ ...goods, body_sha256: sha256Hex("other") }), SELLER_KEY);
+    expect((await verifyReceipt(receipt, { sellerAddress: SELLER })).valid).toBe(false);
+  });
+
+  it.each([
+    ["v0.3", signReceipt, countersignReceipt],
+    ["legacy v0", signReceiptLegacyV0, countersignReceiptLegacyV0],
+  ])("%s: adding, altering or removing delivery/goods invalidates neither signature", async (_, sign, countersign) => {
+    const signed = await countersign(await sign(build(goods, { status: "failed" }), SELLER_KEY), BUYER_KEY);
+    const buyer = loadVector("pass-settled-delivered").vectorBuyerAddress;
+    const { delivery: _d, ...noDelivery } = signed;
+    const { goods: _g, ...noGoods } = signed;
+    const bare = await countersign(await sign(build(), SELLER_KEY), BUYER_KEY);
+
+    const changed: Receipt[] = [
+      { ...signed, delivery: { status: "delivered" } },
+      noDelivery,
+      noGoods,
+      { ...signed, goods: { ...goods, description: "altered", summary: { a: 1 } } },
+      { ...bare, delivery: { status: "delivered" } },
+      { ...bare, goods },
+    ];
+    for (const receipt of changed) {
+      expect(await verifySellerSig(receipt, SELLER)).toBe(true);
+      expect(await verifyBuyerCountersig(receipt, buyer)).toBe(true);
+    }
+
+    // Removing the declaration sidesteps the consistency rule.
+    const opts = { sellerAddress: SELLER, buyerAddress: buyer };
+    expect((await verifyReceipt(signed, opts)).valid).toBe(false);
+    expect((await verifyReceipt(noDelivery, opts)).valid).toBe(true);
   });
 });

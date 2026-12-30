@@ -1,4 +1,4 @@
-# x402-receipts SPEC — v0.5.1
+# x402-receipts SPEC — v0.5.2
 
 Normative specification for the receipt envelope, canonicalization, extension-response
 placement, verification predicates, and the draft EAS batch-anchor schema. Written in
@@ -13,7 +13,7 @@ interpreted as in RFC 2119.
 | | v0.3 (`baeffeb`) | v0.4 (`720b74d`–`c34ef8a`) | v0.5 (this document) |
 |---|---|---|---|
 | `payment_requirements_sha256` | added | unchanged | unchanged; canonicalization rules made explicit (§4) |
-| `delivery.status` | added | unchanged | unchanged; predicates enumerated explicitly (§5) |
+| `delivery.status` | added | unchanged | unchanged; predicates enumerated explicitly (§5). **v0.5.2:** §5 case table, and the block stated to be outside both signatures (text only) |
 | `asset_address` | added | unchanged | unchanged |
 | EIP-712 domain | versioned (`"0.3"`) | unchanged | unchanged (still `"0.3"` — the domain versions the *signature*, not the schema; see §1) |
 | canonicalization | ad hoc sorted-key JSON (`canonicalize`) | unchanged | formalized as RFC 8785 JCS (§1); `canonicalizeJCS`/`envelopeDigest` named aliases added, byte-identical output |
@@ -21,7 +21,7 @@ interpreted as in RFC 2119.
 | batch anchoring | EAS `ANCHOR_SCHEMA` implemented, undocumented as a portable spec | unchanged | drafted here as a Foundation-ownable batch-envelope schema (§6) |
 | ERC-8183 | not addressed | not addressed | binding statement added (§7) |
 | merkle inclusion proof | implemented (`merkle.ts`), untested against the spec thread | unchanged | documented as delivered (§8); no new code needed. **v0.5.1:** leaf envelope-state made normative (§8) and exercised end-to-end by vectors (§9) |
-| conformance vectors | none | none | `vectors/` + `VECTORS.md` (§9). **v0.5.1:** tier-2 vectors added — countersigned+anchored PASS twin, non-payer countersig, leaf-absent-from-root |
+| conformance vectors | none | none | `vectors/` + `VECTORS.md` (§9). **v0.5.1:** tier-2 vectors added — countersigned+anchored PASS twin, non-payer countersig, leaf-absent-from-root. **v0.5.2:** three vectors for the delivery declaration (§5, §9) |
 | per-action vs. batch anchoring | not addressed | not addressed | **v0.5.1:** stated as independent, composable strategies (§6.0) |
 | attester neutrality | not addressed | not addressed | **v0.5.1:** every signing role is a party to the transaction; an anchor is an existence bound, never an independent finding (§6.2) |
 
@@ -130,6 +130,7 @@ document is about the *digest/serialization* of the full receipt (used for the m
 leaf and content-addressing), not the EIP-712 signing domain, which already had its own
 versioned, explicitly-typed-and-hashed struct as of v0.3. `verifySellerSig`/
 `verifyBuyerCountersig` try v0.3 first, then fall back to the legacy v0 domain, unchanged.
+Neither the v0.3 struct nor the legacy v0 struct includes `goods` or `delivery` (§5).
 
 ## 4. `payment_requirements_sha256` canonicalization rules
 
@@ -149,21 +150,96 @@ versioned, explicitly-typed-and-hashed struct as of v0.3. `verifySellerSig`/
 
 ## 5. Predicates (settlement truth vs. delivery truth)
 
-Two independent truths, checked by two independent functions, and this document
+Two independent questions, checked by two independent functions, and this document
 enumerates every fail-closed condition normatively:
 
-**Delivery truth** — "did the seller consider what they sent back a successful
-delivery?" (`verifyReceipt`, `deliveryStatusOk`, `verify.ts`):
+**Delivery declaration** (the "delivery truth" of this section's title) — "what does this
+receipt, as presented, declare about delivery?" (`verifyReceipt`, `deliveryStatusOk`,
+`verify.ts`). Neither function finds that a delivery happened, and neither `delivery` nor
+`goods` is signed (see "Neither block is signed" below).
+
+A block is **absent** when its key is missing from the receipt or its value is JSON `null`
+(`Receipt` types both blocks as optional and nullable, and the reference verifier treats the
+two spellings alike). They are still different envelopes with different `envelopeDigest`s
+(§1). A `delivery` block that is present **declares** its `status`; a `goods` block that is
+present is **attached**.
 
 - `delivery` absent → no claim made either way; `deliveryStatusOk` returns `true`
   (legacy/no-claim, not "verified delivered").
-- `delivery.status === "delivered"` → `deliveryStatusOk` returns `true`.
-- `delivery.status ∈ {"failed", "partial"}` → `deliveryStatusOk` returns `false`.
-- `goods` attached AND `delivery.status !== "delivered"` → `verifyReceipt` MUST return
-  `valid: false` (a goods claim paired with a non-delivered status is a self-contradiction
-  the receipt itself flags).
-- `goods.body_sha256 !== response.body_sha256` → `verifyReceipt` MUST return
-  `valid: false` (goods binding broken).
+- `delivery` present and `delivery.status === "delivered"` → `deliveryStatusOk` returns
+  `true`.
+- `delivery` present and `delivery.status ∈ {"failed", "partial"}` → `deliveryStatusOk`
+  returns `false`.
+- Goods/declaration consistency: `goods` attached AND a `delivery` declaration present AND
+  its `status` not `"delivered"` → `verifyReceipt` MUST return `valid: false` (a goods claim
+  paired with a declared non-delivery is a self-contradiction in the receipt).
+- Goods binding: `goods` attached AND `goods.body_sha256 !== response.body_sha256` →
+  `verifyReceipt` MUST return `valid: false`.
+
+The complete set of cases. The last column is the consistency rule alone, with every other
+check passing:
+
+| `goods` | `delivery` | `deliveryStatusOk` returns | consistency rule fails `verifyReceipt` |
+|---|---|---|---|
+| absent | absent | `true` | no |
+| absent | `"delivered"` | `true` | no |
+| absent | `"failed"` | `false` | no |
+| absent | `"partial"` | `false` | no |
+| attached | absent | `true` | no |
+| attached | `"delivered"` | `true` | no |
+| attached | `"failed"` | `false` | **yes** |
+| attached | `"partial"` | `false` | **yes** |
+
+**`goods` attached with no `delivery` declaration is valid.** A verifier MUST NOT fail it
+under the consistency rule. It makes no claim either way: `delivery` is an additive field
+(v0.3), and a receipt that carries `goods` without it, including one issued before the field
+existed, states nothing for the rule to contradict. A `goods` block does not imply
+`"delivered"`: it binds the receipt to specific response bytes and asserts no delivery
+status (vector `valid-goods-no-declaration`).
+
+**What `valid: true` means.** The receipt passed the checks `verifyReceipt` ran: the fields
+that §3 signs are authentic for the expected signer, and the receipt as presented is
+internally consistent. It is **not** evidence that delivery succeeded. `valid: true` with
+`deliveryStatusOk: false` is a legitimate outcome: a receipt that declares a failed
+delivery and has no `goods` attached (vector `valid-declared-failed-no-goods`).
+
+**Neither block is signed.** `delivery` and `goods` are **not** covered by `seller.sig` or
+`buyer.countersig`, under either signing domain (§3 lists what the signatures commit to). So
+`valid: true` is neither evidence that delivery succeeded nor evidence that the seller
+declared anything about delivery. A party relaying the receipt can add, alter or remove
+either block without invalidating a signature. The consistency rule is therefore a
+self-consistency check on the receipt as presented: removing the `delivery` block sidesteps
+it, and so does rewriting its `status` to `"delivered"` (vector
+`valid-delivery-rewritten-after-signing`).
+
+What the signature does hold: `seller.sig` covers `response.body_sha256`, and
+`verifyReceipt` requires an attached `goods.body_sha256` to equal it, so a `goods` block
+cannot point the receipt at different response bytes and still pass. Whether the bytes a
+consumer holds are those bytes is checked separately (`expectedBodySha256`,
+`verifyGoodsAgainstBody`). `goods.description` and `goods.summary` remain unsigned claims.
+
+**Consumer rule.** To rely on an affirmative delivery claim by the seller, a consumer:
+
+- MUST check that `delivery` is present and its `status` is `"delivered"`. `valid` alone is
+  not enough, and neither is `deliveryStatusOk` alone, which returns `true` on an absent
+  declaration.
+- MUST NOT treat a `delivery` declaration as the seller's claim on the strength of
+  `seller.sig` or `buyer.countersig`.
+- MUST obtain the receipt, or its `envelopeDigest`, from a source it trusts for that
+  purpose, for example directly from the seller over an authenticated channel; holding a
+  digest, it MUST check that the presented receipt matches it.
+
+`envelopeDigest` covers the full envelope, `delivery` and `goods` included (§1), so a change
+to either block after a trusted digest was taken is detectable. A batch anchor (§6) can
+supply such a digest as a merkle leaf: recompute the leaf with `anchor: null` (§8) and check
+inclusion against a root read from the on-chain attestation itself, not from the receipt's
+`anchor` block, which is also unsigned. `verifyAnchored` takes the root as given and checks
+neither where it came from nor who attested it. A match shows only the existence bound of
+§6.2: a receipt with these exact fields, both blocks included, existed no later than that
+block. It does not show that the declaration is true, that this was the only version, or
+that the seller wrote it unless the consumer has itself established that the seller made
+that attestation. Even a declaration obtained from the seller is a claim by a party to the
+transaction, not an independent finding (§6.2).
 
 **Settlement truth** — "did the claimed payment actually happen on-chain, to the claimed
 parties, for the claimed amount and asset?" (`verifySettlement`, `settlement.ts`). ALL of
@@ -191,13 +267,17 @@ the following fail closed (`settled: false`):
   `neg-settled-to-expected-solver-mismatch`** (§9): funds moved, but not to the receipt's
   claimed payee.
 
-`verifyReceiptFull` / `verifyReceiptFull.valid` is `true` **only** when both the receipt
-check (`verifyReceipt`, includes signature + delivery predicates) AND the settlement
-check (`verifySettlement`) pass. Neither predicate is a substitute for the other: a
-receipt can be well-formed, correctly signed, and claim `delivery.status: "delivered"`
-while its settlement never happened (`neg-delivered-not-settled`), and a payment can have
-genuinely settled while the seller's own delivery claim says it failed
-(`neg-funded-not-delivered`).
+`verifyReceiptFull.valid` is `true` **only** when both the receipt check (`verifyReceipt`)
+AND the settlement check (`verifySettlement`) pass. Of the `delivery` declaration,
+`verifyReceipt` checks exactly one condition, the contradiction above: `goods` attached, a
+declaration present, and its `status` not `"delivered"`. `verifyReceiptFull` adds settlement
+and no further delivery gate; neither function calls `deliveryStatusOk`. Neither predicate is
+a substitute for the other: a receipt can be well-formed, correctly signed, and declare
+`delivery.status: "delivered"` while its settlement never happened
+(`neg-delivered-not-settled`), and a payment can have genuinely settled while the receipt
+declares the delivery failed (`neg-funded-not-delivered`, which has `goods` attached and so
+also fails `verifyReceipt`; `valid-declared-failed-no-goods`, which has none and passes
+both).
 
 ## 6. EAS batch-envelope schema (draft, Foundation-ownable)
 
@@ -356,14 +436,22 @@ not strip `anchor` itself — the caller owns that step
 
 ## 9. Conformance vectors
 
-`vectors/` + `vectors/VECTORS.md`: two PASS vectors and five negative vectors, each pinned
-to the single named predicate it must fail on, across two trust tiers.
+`vectors/` + `vectors/VECTORS.md`: ten vectors across two trust tiers: two PASS vectors;
+five negative vectors, each pinned to the single named predicate it must fail on; and three
+`valid-` vectors (v0.5.2) that pin what `valid: true` does not establish.
 
 **Tier 1 — seller signature + settlement + delivery (v0.5).** One PASS vector
-(settlement truth AND delivery truth hold, built from a real settled Base mainnet USDC
-transaction independently re-confirmed against a public RPC) and three negatives
+(settlement truth holds and the receipt declares `"delivered"`, built from a real settled
+Base mainnet USDC transaction independently re-confirmed against a public RPC) and three
+negatives
 (`neg-funded-not-delivered`, `neg-delivered-not-settled`,
 `neg-settled-to-expected-solver-mismatch`), each pinned to a §5 predicate.
+
+**Delivery declaration (v0.5.2, §5).** Three vectors that pass both `verifyReceipt` and
+`verifyReceiptFull`: `valid-goods-no-declaration` (`goods` attached, no `delivery`
+block), `valid-declared-failed-no-goods` (declares `"failed"`, no `goods`), and
+`valid-delivery-rewritten-after-signing` (the second one's `delivery` rewritten to
+`"delivered"` under the same `seller.sig`, with a different `envelopeDigest`).
 
 **Tier 2 — buyer countersignature + anchor inclusion (v0.5.1).** Every tier-1 vector
 carries `buyer.countersig: null` and `anchor: null`, so a tier-1 PASS asserts the

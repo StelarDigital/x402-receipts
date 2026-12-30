@@ -70,7 +70,7 @@ to store. That settles the money — it proves a transfer happened, but says not
 the seller actually delivered for it. `x402-receipts` is the missing delivery-proof layer that
 rides on top: the same settled payment becomes a signed, verifiable proof-of-delivery receipt,
 bound to fingerprints of the exact request and response, that the buyer's agent can carry
-anywhere and anyone can re-check against Base.
+anywhere, and anyone can re-check its payment against Base.
 
 ```ts
 // illustrative integration (CDP side untested — issues/PRs welcome)
@@ -95,7 +95,9 @@ const settled = decodePaymentResponseHeader(res.headers.get("payment-response") 
 const body = await res.json();
 const receipt = receiptFromExtensions(body.extensions);
 
-// 3. Buyer verifies the delivery proof against Base — no trust in the seller required.
+// 3. Buyer checks the receipt's signature and checks the payment against Base. Base confirms
+//    the transfer only. The response hash is the seller's signed statement, and
+//    `delivery`/`goods` are not signed (SPEC.md §5).
 const check = await verifyReceiptFull(receipt, { rpcUrl: "https://mainnet.base.org" });
 if (!check.valid) throw new Error(`bad delivery proof: ${check.errors.join(", ")}`);
 ```
@@ -113,11 +115,11 @@ whether the seller actually delivered what was paid for, or what was delivered.
 
 For machine-to-machine commerce — an agent buying a signal, a dataset row, an API
 call — that gap matters: there is no human in the loop to notice a bad response, and no
-dispute process to fall back on. A receipt closes the gap:
+dispute process to fall back on. A receipt narrows the gap:
 
 - **Payment** (on-chain, already proven): "this tx moved this amount from payer to payee."
-- **Receipt** (this library): "for that tx, the seller delivered a specific, hashed
-  response to a specific, hashed request, at this time — and signed it."
+- **Receipt** (this library): "for that tx, the seller states that a specific, hashed
+  response answered a specific, hashed request, at this time — and signed that statement."
 
 The receipt is the delivery slip: the seller signs a commitment to exact request/response
 hashes, the buyer can optionally countersign to record acceptance, and batches of
@@ -129,8 +131,14 @@ receipt on-chain individually.
 
 A valid receipt proves: "the key matching `payment.payee` signed a commitment to this
 exact request/response, and (if present) the key matching `payment.payer` countersigned
-acceptance of that exact signed receipt." It does **not**, by itself, prove that the
-seller and buyer are different parties.
+acceptance of those signed fields and that seller signature." It does **not**, by itself,
+prove that the seller and buyer are different parties.
+
+**`valid` is not a delivery finding.** `delivery` and `goods` are not covered by
+`seller.sig` or `buyer.countersig`, so a party relaying a receipt can add, alter or remove
+either block without invalidating a signature. `valid: true` is therefore neither evidence
+that delivery succeeded nor evidence that the seller declared anything about delivery; see
+[SPEC.md §5](./SPEC.md) for what a consumer must check.
 
 **A seller who controls both the payer and payee address can fabricate a fully valid,
 fully countersigned receipt for a delivery that never happened to any real
@@ -320,9 +328,9 @@ on-chain cost, latency-to-anchored, what a verifier needs).
   fingerprints.
 - `seller.sig` is an EIP-712 signature over `scheme + payment + request + response +
   seller.erc8004_agent_id`, produced with the seller's key.
-- `buyer.countersig` is optional: an EIP-712 signature over the full seller-signed
-  receipt, produced with the buyer's key, recording the buyer's acceptance of that exact
-  signed receipt.
+- `buyer.countersig` is optional: an EIP-712 signature over the fields the seller signed
+  plus `seller.sig` (not `goods`, `delivery` or `anchor`), produced with the buyer's key,
+  recording the buyer's acceptance of them.
 - `anchor` is populated once a batch containing this receipt has been posted on-chain
   (M2b — see "On-chain anchoring (EAS on Base)" and "Status" below; this library does
   not currently populate `anchor` on the `Receipt` object automatically, callers do so
@@ -419,13 +427,15 @@ version, not the scheme string.
   verifier confirm the receipt is bound to the exact terms the buyer was quoted, not a
   requirements object substituted after the fact. `verifyReceipt({ paymentRequirements
   })` recomputes and compares; mismatch fails.
-- **`delivery`** (`{ status: "delivered" | "failed" | "partial" }`, optional) — *why:* a
-  signed receipt alone doesn't say whether the seller considers the delivery itself
-  successful (as opposed to just "a response existed"). `deliveryStatusOk(receipt)`
-  gives an explicit boolean (never throws); `verifyReceipt` additionally fails outright
-  when `goods` is attached but `delivery.status !== "delivered"`. `createReceiptMiddleware`
-  sets this automatically from the response status (2xx → `"delivered"`, otherwise
-  `"failed"`).
+- **`delivery`** (`{ status: "delivered" | "failed" | "partial" }`, optional) — *why:*
+  `seller.sig` doesn't say whether the delivery itself was successful (as opposed to just
+  "a response existed"), so this block lets a receipt declare it. **The block is not
+  covered by `seller.sig` or `buyer.countersig`.** `deliveryStatusOk(receipt)` gives an
+  explicit boolean (never throws; `true` when there is no `delivery` block);
+  `verifyReceipt` additionally fails when `goods` is attached AND a `delivery` block is
+  present AND its status is not `"delivered"`. `goods` with no `delivery` block does not
+  fail (SPEC.md §5). `createReceiptMiddleware` sets this automatically from the response
+  status (2xx → `"delivered"`, otherwise `"failed"`).
 - **Asset binding via `asset_address`** (`payment.asset_address`, optional) — `payment.asset`
   may now be a legacy symbol *or* a CAIP-19 id / contract address; `asset_address` lets a
   seller bind the exact token contract without a verifier needing to resolve a symbol.

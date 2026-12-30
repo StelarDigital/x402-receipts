@@ -1,0 +1,61 @@
+{
+  "id": "valid-goods-no-declaration",
+  "description": "goods is attached and the receipt has NO delivery key. The consistency rule applies only to a present declaration, so the receipt is valid. deliveryStatusOk === true here means no claim, not verified delivered. Real settled tx reused from the PASS vector; the response body is synthetic.",
+  "predicate": "verifyReceipt(receipt,{sellerAddress:vectorSellerAddress}).valid === true AND deliveryStatusOk(receipt) === true (no claim, not \"verified delivered\") AND verifySettlement(receipt,{client:mockMatchingRealTx}).settled === true AND verifyReceiptFull(receipt,{sellerAddress:vectorSellerAddress,client:mockMatchingRealTx}).valid === true",
+  "vectorSellerAddress": "0xC49Adc1ef48fC1D237d55379Fef7F3142cE22468",
+  "vectorBuyerAddress": "0x9643BCAA03e8c5774979001750b44f1D56D0273b",
+  "mockOnChain": {
+    "status": "success",
+    "blockNumber": 100,
+    "currentBlock": 103,
+    "transferLog": {
+      "contract": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "from": "0xe61Bd34fcEdF14E0b41B582166eed69E3a6deF89",
+      "to": "0x32d711C66dD1AD0c42D0cFe48e58ee5f2dE7c243",
+      "value": "5000"
+    }
+  },
+  "body": "{\"vector\":\"valid-goods-no-declaration\"}",
+  "receipt": {
+    "scheme": "x402-receipts/v0",
+    "payment": {
+      "chain_id": 8453,
+      "tx_hash": "0xdeb5872c039a88ae37b66ae490c0c8da9b6a4c652d84494ddcc9a05211d6cc80",
+      "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "asset_address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "amount": "5000",
+      "payer": "0xe61Bd34fcEdF14E0b41B582166eed69E3a6deF89",
+      "payee": "0x32d711C66dD1AD0c42D0cFe48e58ee5f2dE7c243"
+    },
+    "request": {
+      "method": "GET",
+      "url_hash": "84d14f74996f93224e9e9db28ff4a39b5cc45b443486a3bb2c5bf0f3546ab7d8",
+      "params_hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "ts": "2026-07-11T21:03:55Z",
+      "payment_requirements_sha256": "40f3423d4e602c7324d45d51cd273fb238266ee08fef7d9ace34132a7a9b5a2c"
+    },
+    "response": {
+      "status": 200,
+      "body_sha256": "689b08daf0948bf8fd4dec67d5a2ff12b7fa844a90c82fd8dc799d12cd190c3b",
+      "content_type": "application/json",
+      "ts": "2026-07-11T21:03:55Z",
+      "latency_ms": 296
+    },
+    "seller": {
+      "erc8004_agent_id": "erc8004:8453:0x32d711C66dD1AD0c42D0cFe48e58ee5f2dE7c243",
+      "sig": "0x1cf4f312571a8b427cd446e0ee3de687e55872460eb9320afb33953ec6322c985e8f2e2431ce2d1c08d23cf377bf976ea69c3172074d8fb3a06f80d7754ceee71c"
+    },
+    "buyer": {
+      "countersig": null
+    },
+    "anchor": null,
+    "goods": {
+      "description": "synthetic vector body",
+      "kind": "api-response",
+      "summary": null,
+      "body_sha256": "689b08daf0948bf8fd4dec67d5a2ff12b7fa844a90c82fd8dc799d12cd190c3b",
+      "bytes": 39,
+      "preview": null
+    }
+  }
+}

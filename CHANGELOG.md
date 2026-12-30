@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.5.2
+
+Response to a private interoperability report. **Docs and conformance vectors only — no
+behavior change to any shipped function**, and the seven earlier vectors are byte-identical
+(those files are unmodified).
+
+- **SPEC.md §5 previously did not say that the `delivery` block is outside the signatures.
+  It now does.** Neither `delivery` nor `goods` is covered by `seller.sig` or
+  `buyer.countersig`, so `valid: true` is neither evidence that delivery succeeded nor
+  evidence that the seller declared anything about delivery.
+- **SPEC.md §5 goods rule restated** with a case table: `verifyReceipt` fails only when
+  `goods` is attached AND a `delivery` declaration is present AND its status is not
+  `"delivered"`. `goods` with no declaration is valid. Adds the consumer rule for relying on
+  an affirmative delivery claim, and states which delivery condition `verifyReceiptFull`
+  inherits.
+- **README** brought in line ("Trust model", the `delivery` and `buyer.countersig` notes,
+  the quick-start comment).
+- **Three new vectors** (ten in total): `valid-goods-no-declaration`,
+  `valid-declared-failed-no-goods`, `valid-delivery-rewritten-after-signing`.
+
 ## 0.5.1
 
 Response to two follow-up reviews on

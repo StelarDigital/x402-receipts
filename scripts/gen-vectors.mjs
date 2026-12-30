@@ -452,4 +452,114 @@ const SYNTHETIC_ANCHOR_TX = "0x" + "a5".repeat(32);
   });
 }
 
+// ---------------------------------------------------------------------------
+// Delivery-declaration vectors (v0.5.2, SPEC.md §5). All three pass verifyReceipt and
+// verifyReceiptFull. None is a leaf of any batch above, so those roots are unchanged.
+// ---------------------------------------------------------------------------
+
+async function buildDeclarationSigned({ status, bodySha256, latencyMs, goods, delivery }) {
+  const requirements = {
+    payTo: REAL_PAYEE,
+    amount: REAL_AMOUNT,
+    asset: BASE_USDC,
+    scheme: "exact",
+    resource: "https://x402api.stelardigital.workers.dev/v1/signal",
+    timeout: 60,
+  };
+  const receipt = buildReceipt({
+    payment: {
+      chain_id: 8453,
+      tx_hash: REAL_TX,
+      asset: BASE_USDC,
+      asset_address: BASE_USDC,
+      amount: REAL_AMOUNT,
+      payer: REAL_PAYER,
+      payee: REAL_PAYEE,
+    },
+    request: {
+      method: "GET",
+      url_hash: "84d14f74996f93224e9e9db28ff4a39b5cc45b443486a3bb2c5bf0f3546ab7d8",
+      params_hash: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      ts: "2026-07-11T21:03:55Z",
+      payment_requirements_sha256: hashPaymentRequirements(requirements),
+    },
+    response: {
+      status,
+      body_sha256: bodySha256,
+      content_type: "application/json",
+      ts: "2026-07-11T21:03:55Z",
+      latency_ms: latencyMs,
+    },
+    seller_agent_id: `erc8004:8453:${REAL_PAYEE}`,
+    goods,
+    delivery,
+  });
+  return signReceipt(receipt, VECTOR_SELLER_KEY);
+}
+
+{
+  const body = '{"vector":"valid-goods-no-declaration"}';
+  const signed = await buildDeclarationSigned({
+    status: 200,
+    bodySha256: sha256Hex(body),
+    latencyMs: 296,
+    goods: {
+      description: "synthetic vector body",
+      kind: "api-response",
+      summary: null,
+      body_sha256: sha256Hex(body),
+      bytes: Buffer.byteLength(body, "utf8"),
+      preview: null,
+    },
+  });
+
+  write("valid-goods-no-declaration", {
+    id: "valid-goods-no-declaration",
+    description:
+      "goods is attached and the receipt has NO delivery key. The consistency rule applies only to a present declaration, so the receipt is valid. deliveryStatusOk === true here means no claim, not verified delivered. Real settled tx reused from the PASS vector; the response body is synthetic.",
+    predicate:
+      "verifyReceipt(receipt,{sellerAddress:vectorSellerAddress}).valid === true AND deliveryStatusOk(receipt) === true (no claim, not \"verified delivered\") AND verifySettlement(receipt,{client:mockMatchingRealTx}).settled === true AND verifyReceiptFull(receipt,{sellerAddress:vectorSellerAddress,client:mockMatchingRealTx}).valid === true",
+    vectorSellerAddress: sellerAddr,
+    vectorBuyerAddress: buyerAddr,
+    mockOnChain: MOCK_MATCHING_REAL_TX,
+    body,
+    receipt: signed,
+  });
+}
+
+{
+  const signed = await buildDeclarationSigned({
+    status: 502,
+    bodySha256: sha256Hex("upstream timeout"),
+    latencyMs: 30000,
+    delivery: { status: "failed" },
+  });
+
+  write("valid-declared-failed-no-goods", {
+    id: "valid-declared-failed-no-goods",
+    description:
+      "The receipt declares delivery.status=failed and attaches no goods. verifyReceipt and verifyReceiptFull both pass: valid is not a delivery finding.",
+    predicate:
+      "verifyReceipt(receipt,{sellerAddress:vectorSellerAddress}).valid === true AND deliveryStatusOk(receipt) === false AND verifyReceiptFull(receipt,{sellerAddress:vectorSellerAddress,client:mockMatchingRealTx}).valid === true",
+    vectorSellerAddress: sellerAddr,
+    vectorBuyerAddress: buyerAddr,
+    mockOnChain: MOCK_MATCHING_REAL_TX,
+    receipt: signed,
+  });
+
+  const rewritten = { ...signed, delivery: { status: "delivered" } };
+  write("valid-delivery-rewritten-after-signing", {
+    id: "valid-delivery-rewritten-after-signing",
+    description:
+      "valid-declared-failed-no-goods with delivery.status rewritten from failed to delivered AFTER signing; seller.sig is untouched. delivery is outside the signature, so verifySellerSig and verifyReceipt still pass. Only envelopeDigest differs from originalEnvelopeDigest. This vector pins what the signature does not cover; its delivered status is not the signer's declaration.",
+    predicate:
+      "verifySellerSig(receipt,vectorSellerAddress) === true AND verifyReceipt(receipt,{sellerAddress:vectorSellerAddress}).valid === true AND deliveryStatusOk(receipt) === true AND verifyReceiptFull(receipt,{sellerAddress:vectorSellerAddress,client:mockMatchingRealTx}).valid === true AND envelopeDigest(receipt) !== originalEnvelopeDigest",
+    vectorSellerAddress: sellerAddr,
+    vectorBuyerAddress: buyerAddr,
+    mockOnChain: MOCK_MATCHING_REAL_TX,
+    originalEnvelopeDigest: envelopeDigest(signed),
+    receipt: rewritten,
+  });
+}
+
 console.log("done");

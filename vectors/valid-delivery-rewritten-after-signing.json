@@ -1,0 +1,56 @@
+{
+  "id": "valid-delivery-rewritten-after-signing",
+  "description": "valid-declared-failed-no-goods with delivery.status rewritten from failed to delivered AFTER signing; seller.sig is untouched. delivery is outside the signature, so verifySellerSig and verifyReceipt still pass. Only envelopeDigest differs from originalEnvelopeDigest. This vector pins what the signature does not cover; its delivered status is not the signer's declaration.",
+  "predicate": "verifySellerSig(receipt,vectorSellerAddress) === true AND verifyReceipt(receipt,{sellerAddress:vectorSellerAddress}).valid === true AND deliveryStatusOk(receipt) === true AND verifyReceiptFull(receipt,{sellerAddress:vectorSellerAddress,client:mockMatchingRealTx}).valid === true AND envelopeDigest(receipt) !== originalEnvelopeDigest",
+  "vectorSellerAddress": "0xC49Adc1ef48fC1D237d55379Fef7F3142cE22468",
+  "vectorBuyerAddress": "0x9643BCAA03e8c5774979001750b44f1D56D0273b",
+  "mockOnChain": {
+    "status": "success",
+    "blockNumber": 100,
+    "currentBlock": 103,
+    "transferLog": {
+      "contract": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "from": "0xe61Bd34fcEdF14E0b41B582166eed69E3a6deF89",
+      "to": "0x32d711C66dD1AD0c42D0cFe48e58ee5f2dE7c243",
+      "value": "5000"
+    }
+  },
+  "originalEnvelopeDigest": "b57517b76ae9507db3dd13ac699d9370efbc440f3ebcfc65d3718c2b22d2fd12",
+  "receipt": {
+    "scheme": "x402-receipts/v0",
+    "payment": {
+      "chain_id": 8453,
+      "tx_hash": "0xdeb5872c039a88ae37b66ae490c0c8da9b6a4c652d84494ddcc9a05211d6cc80",
+      "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "asset_address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "amount": "5000",
+      "payer": "0xe61Bd34fcEdF14E0b41B582166eed69E3a6deF89",
+      "payee": "0x32d711C66dD1AD0c42D0cFe48e58ee5f2dE7c243"
+    },
+    "request": {
+      "method": "GET",
+      "url_hash": "84d14f74996f93224e9e9db28ff4a39b5cc45b443486a3bb2c5bf0f3546ab7d8",
+      "params_hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "ts": "2026-07-11T21:03:55Z",
+      "payment_requirements_sha256": "40f3423d4e602c7324d45d51cd273fb238266ee08fef7d9ace34132a7a9b5a2c"
+    },
+    "response": {
+      "status": 502,
+      "body_sha256": "0bfc357562b94773cdcaebc29cb8870640b64f9aed0515abb053b42f01924058",
+      "content_type": "application/json",
+      "ts": "2026-07-11T21:03:55Z",
+      "latency_ms": 30000
+    },
+    "seller": {
+      "erc8004_agent_id": "erc8004:8453:0x32d711C66dD1AD0c42D0cFe48e58ee5f2dE7c243",
+      "sig": "0xf61e4016ab824e436b2546fbb76f065eda685f5a6b54def9a2b1982853a83acb46187b7e6604da86359c6702b0eacf36ab5cf77b9dd2705dfbc752c7517f33c61c"
+    },
+    "buyer": {
+      "countersig": null
+    },
+    "anchor": null,
+    "delivery": {
+      "status": "delivered"
+    }
+  }
+}

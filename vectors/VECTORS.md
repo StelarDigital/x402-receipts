@@ -1,21 +1,25 @@
-# v0.5 / v0.5.1 conformance vectors
+# v0.5 / v0.5.1 / v0.5.2 conformance vectors
 
 JCS-canonical (RFC 8785) fixtures for x402-foundation/x402#2833's requested conformance
-suite, across two trust tiers:
+suite: ten vectors across two trust tiers:
 
 - **Tier 1 (v0.5)** — seller signature + settlement + delivery. One PASS vector
-  (settlement truth + delivery truth both hold) and three negative vectors, each pinned
-  to a single named predicate that must fail.
+  (settlement holds and the receipt declares `"delivered"`; the declaration is unsigned,
+  `SPEC.md` §5) and three negative vectors, each pinned to a single named predicate that
+  must fail.
 - **Tier 2 (v0.5.1)** — buyer countersignature + anchor inclusion. Every tier-1 vector
   carries `buyer.countersig: null` and `anchor: null`, so a tier-1 PASS asserts the
   seller-signature tier and nothing above it. Tier 2 sets that boundary deliberately:
   one countersigned-and-anchored PASS twin and two negatives
   (`neg-countersig-not-payer`, `neg-leaf-not-in-anchored-root`).
+- **Delivery declaration (v0.5.2)** — three `valid-` vectors at the tier-1 shape
+  (`buyer.countersig: null`, `anchor: null`).
 
 Every `.json` file here is `{ id, description, predicate, vectorSellerAddress,
 vectorBuyerAddress, mockOnChain, receipt }`, plus — on tier-2 vectors — `anchoredLeaf`,
 `merkleProof`, `batchLeaves`, and (where the predicate needs them) `decoyLeaf` /
-`vectorImpostorAddress`. `receipt` is the exact `Receipt` object (see
+`vectorImpostorAddress`, and on two v0.5.2 vectors `body` or `originalEnvelopeDigest`.
+`receipt` is the exact `Receipt` object (see
 `SPEC.md` "Canonical envelope"); `envelopeDigest(receipt)` (== `receiptDigest`, sha256 of
 `canonicalizeJCS(receipt)`) is the digest below. `mockOnChain` is the settlement-client
 mock each vector's test in `test/vectors.test.ts` injects via `SettlementClient` — no
@@ -37,6 +41,9 @@ scripts/gen-vectors.mjs` from the repo root) — EIP-712 signing over secp256k1 
 | `pass-countersigned-anchored` | `d9a835dfba19cb6da87f390a85ade40202f1281d9a2a2179ab2f0fc3841770bb` |
 | `neg-countersig-not-payer` | `05264696dd2c53536b2b1d70ec03fcd9bf539984ba49127d5a4c67964bd73155` |
 | `neg-leaf-not-in-anchored-root` | `e420aac6cbffef025e463af9c7bd10538dd01c5044aa2b80b7897ea48566e806` |
+| `valid-goods-no-declaration` | `0044b9f22cb23e6070c39b2a215d17de6c06c8e273824b5f9207191bc0f4290c` |
+| `valid-declared-failed-no-goods` | `b57517b76ae9507db3dd13ac699d9370efbc440f3ebcfc65d3718c2b22d2fd12` |
+| `valid-delivery-rewritten-after-signing` | `6b5cdf092b79b99e849ebd96b909f6143adab83ca14e91eab92cc48e73277d31` |
 
 `test/vectors.test.ts` "digest stability" tests recompute `envelopeDigest(vector.receipt)`
 for every file above and assert it equals the table value — a canonicalization
@@ -104,8 +111,8 @@ exercised them. These three set that tier deliberately.
 
 - **`pass-countersigned-anchored`** — the `pass-settled-delivered` twin, one tier up:
   same real settled Base mainnet USDC transfer and same `delivery.status: "delivered"`,
-  but `buyer.countersig` is real `countersignReceipt` output over the exact seller-signed
-  receipt, and `anchor` is populated. Passes
+  but `buyer.countersig` is real `countersignReceipt` output over the seller-signed fields
+  and `seller.sig`, and `anchor` is populated. Passes
   `verifyReceipt({ sellerAddress, buyerAddress, requireCountersig: true })`,
   `verifySettlement`, and `verifyInclusion(anchoredLeaf, merkleProof, root)`.
 - **`neg-countersig-not-payer`** — identical except the countersignature was produced by a
@@ -153,3 +160,21 @@ tier-2 verification must pass `{ buyerAddress: vectorBuyerAddress }` explicitly;
 `test/vectors.test.ts` asserts that the default (`payment.payer`) does **not** verify,
 rather than leaving that convention implicit. `neg-countersig-not-payer` uses a third key
 (`0x` + `"33".repeat(31)` + `"cc"`).
+
+## Delivery declaration (v0.5.2)
+
+The `valid-` prefix means only that `verifyReceipt` returns `valid: true` (as does
+`verifyReceiptFull` against the matching mock). It is not a finding that anything was
+delivered. These are not `pass-` vectors for that reason. `delivery` and `goods` are not
+covered by `seller.sig` or `buyer.countersig` (`SPEC.md` §5). None of the three is a leaf of
+any tier-2 batch.
+
+- **`valid-goods-no-declaration`** — `goods` attached, no `delivery` key. Pins that the
+  consistency rule needs a present declaration. `deliveryStatusOk` returns `true`, meaning no
+  claim, not "verified delivered". The response body is synthetic and recorded as `body`.
+- **`valid-declared-failed-no-goods`** — declares `delivery.status: "failed"` with no
+  `goods`. `valid: true`, `deliveryStatusOk: false`.
+- **`valid-delivery-rewritten-after-signing`** — the previous receipt with `delivery.status`
+  rewritten to `"delivered"` after signing, under the same `seller.sig`. `verifySellerSig`
+  and `verifyReceipt` still pass; only `envelopeDigest` differs from
+  `originalEnvelopeDigest`. Its `"delivered"` status is not the signer's declaration.
