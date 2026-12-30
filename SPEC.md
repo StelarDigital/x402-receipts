@@ -19,7 +19,7 @@ This document describes v0.7.0. The table records v0.3 to v0.5; v0.6.0 and v0.7.
 | `asset_address` | added | unchanged | unchanged |
 | EIP-712 domain | versioned (`"0.3"`) | unchanged | unchanged in v0.5 (`"0.3"`; the domain versions the *signature*, not the schema, see §1). v0.6.0 adds `"0.6"` |
 | canonicalization | ad hoc sorted-key JSON (`canonicalize`) | unchanged | formalized as RFC 8785 JCS (§1); `canonicalizeJCS`/`envelopeDigest` named aliases added, byte-identical output |
-| receipt delivery to a verifier | undocumented / header examples in README | unchanged | `extensions["delivery-receipt"]` is now the canonical placement; header carriage demoted to an explicitly documented projection (§2) |
+| receipt delivery to a verifier | undocumented / header examples in README | unchanged | `extensions["delivery-receipt"]` is now the canonical placement; bare header copies demoted to an explicitly documented projection (§2) |
 | batch anchoring | EAS `ANCHOR_SCHEMA` implemented, undocumented as a portable spec | unchanged | drafted here as a Foundation-ownable batch-envelope schema (§6) |
 | ERC-8183 | not addressed | not addressed | binding statement added (§7) |
 | merkle inclusion proof | implemented (`merkle.ts`), untested against the spec thread | unchanged | documented as delivered (§8); no new code needed. **v0.5.1:** leaf envelope-state made normative (§8) and exercised end-to-end by vectors (§9) |
@@ -663,8 +663,9 @@ statements, not bad faith.
 - A receipt may be absent (receipts are fail-open); the replay then carries none, and
   `checkRetryReceipt` does not pass.
 - Until `run` rejects it, an unverified request holds a slot, and in a full memory store it can
-  evict a paid answer. Check the payload's signature locally before `withRetry`, or limit
-  concurrent requests.
+  evict a paid answer. Limit concurrent requests. Checking the payload's signature locally before
+  `withRetry` refuses forged signatures, but a valid signature from an empty wallet still takes a
+  slot.
 - `run` must finish: until it does, every retry of that key waits. That includes a `run` that
   calls `withRetry` with its own key.
 

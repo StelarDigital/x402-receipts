@@ -736,9 +736,10 @@ app.get("/v1/signal", async (req, res) => {
 });
 ```
 
-A request holds a slot in the store until `run` rejects it, and in a full memory store it can
-evict a paid answer, so check the payload's signature locally before `withRetry`, or limit
-concurrent requests.
+Until `run` rejects it, an unverified request holds a slot, and in a full memory store it can
+evict a paid answer. Limit concurrent requests. Checking the payload's signature locally before
+`withRetry` refuses forged signatures, but a valid signature from an empty wallet still takes a
+slot.
 
 Buyer:
 
@@ -781,8 +782,9 @@ const settled = await verifySettlement(receipt);
 if (!used.ok || !settled.settled) throw new Error([...used.errors, ...settled.errors].join(", "));
 ```
 
-`expected.asset` is compared with `payment.asset` only, so a buyer who holds the token's contract
-address must compare `payment.asset_address` itself.
+`expected.asset` is compared with `payment.asset` only. If this seller writes the token's
+contract address there, pass that address. If it writes a symbol, a buyer who holds the contract
+address has to make its own comparison with `payment.asset_address`, which may be absent.
 
 `verifyAuthorizationUsed` is for EIP-3009 `exact` payments only, and `verifySettlement` covers
 USDC on Base and Base Sepolia only. Nothing forces a seller to answer a retry, and a receipt may
