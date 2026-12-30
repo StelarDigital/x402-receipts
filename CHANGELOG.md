@@ -25,7 +25,8 @@ The seller signature now covers the delivery declaration and the goods block.
   They now follow RFC 8785 (`"10"` before `"2"`).
 - **The envelope shape is unchanged**: no new receipt field. `envelopeDigest` changes only for
   receipts with a `__proto__` key or with number-like keys that were previously out of RFC 8785
-  order.
+  order. An anchor made before 0.6.0 over such a receipt no longer matches; recompute its leaf
+  with the earlier version.
 - **Added** `signReceiptV03`, `countersignReceiptV03`, `getSellerSigDomain`, the
   `sellerSigDomain` and `deliverySigned` result fields, and the `requireSignedDelivery`
   verify option (default off).

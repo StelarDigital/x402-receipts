@@ -52,7 +52,7 @@ building the EIP-712 typed-data message, not a different envelope.
 value derived from one, e.g. `PaymentRequirements`) is produced by `canonicalizeJCS`
 (`receipt.ts`), a named alias of the pre-existing `canonicalize`. No third-party JCS
 library is used or required. For this package's closed value domain — plain objects,
-arrays, strings, booleans, `null`, and finite numbers (`-0` is written as `0`; everything else:
+arrays, strings without lone surrogates (RFC 8785 requires an error for those; this package escapes them), booleans, `null`, and finite numbers (`-0` is written as `0`; everything else:
 `undefined`, `NaN`, `±Infinity`, `Date`, `Map`, `Set`, functions, non-plain-prototype
 objects — throws, see `sortKeys`) — the output of `canonicalize` **is** an RFC
 8785-conformant serialization, because:
@@ -160,7 +160,7 @@ CounterSignV06(ReceiptV06 receipt,bytes sellerSig)
   present, else 32 zero bytes.
 - "Present" means the key exists and its value is not `null` (§5). A missing key and `null`
   therefore sign identically.
-- Number fields are signed by value; their JSON type is not fixed.
+- `response.status` and `response.latency_ms` are signed by value; their JSON type is not fixed. `payment.chain_id` MUST be a JSON number; a string is left out of the signing domain.
 - v0.6 requires `scheme`, `seller.erc8004_agent_id`, `payment.asset`, `payment.amount`,
   `payment.asset_address` (when the key is present), `request.method`, `request.ts`,
   `response.content_type`, `response.ts` and `delivery.status` (when the block is present) to
