@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.0
+
+Retry support for a buyer that paid and lost the response. Nothing signed changes: the signing
+domain stays `"0.6"`, and the vector files are byte-identical.
+
+- **Seller:** `withRetry`, `createMemoryRetryStore` (and the `RetryStore` interface),
+  `retryFingerprint`, `isValidPaymentIdentifier`, built around the x402 `payment-identifier`
+  extension, with `RetryConflictError`, `RetryIdRequiredError`, `RetryIdInvalidError` and
+  `RetryStoreFullError`.
+- **Middleware:** `wrapWithReceipt` returns `{ value, receipt }`; `wrap` behaves as before.
+- **Buyer:** `checkRetryReceipt` and `verifyAuthorizationUsed` (EIP-3009 `exact` payments only).
+- **SPEC.md §10** states the client, seller and buyer rules, a recommended `url_hash` /
+  `params_hash` recipe, and the limits.
+- **README examples** now follow that recipe, and the SDK integration example reads the receipt from
+  the payment response so the body is hashed as received.
+
 ## 0.6.0
 
 The seller signature now covers the delivery declaration and the goods block.

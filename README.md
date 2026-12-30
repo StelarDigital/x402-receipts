@@ -74,7 +74,7 @@ payment against Base.
 // illustrative integration (CDP side untested — issues/PRs welcome)
 import { CdpX402Client } from "@coinbase/cdp-sdk/x402";
 import { wrapFetchWithPayment, decodePaymentResponseHeader } from "@x402/fetch";
-import { verifyReceiptFull, receiptFromExtensions } from "x402-receipts";
+import { verifyReceiptFull, receiptFromExtensions, sha256Hex } from "x402-receipts";
 
 // 1. Buyer pays for the endpoint with a CDP-managed wallet (no private keys held).
 const client = new CdpX402Client();
@@ -86,18 +86,22 @@ const res = await fetchWithPayment("https://api.example.com/signal");
 const settled = decodePaymentResponseHeader(res.headers.get("payment-response") ?? "");
 
 // 2. The seller issues a signed x402-receipts receipt from that same settled payment
-//    (built server-side with `createReceiptMiddleware`) and places it at the canonical
-//    v0.5 location, extensions["delivery-receipt"] (see SPEC.md §2) — never a header as
-//    the primary path; a header, if present at all, MUST carry identical JSON and exists
-//    only as a fallback for transports that strip response bodies.
-const body = await res.json();
-const receipt = receiptFromExtensions(body.extensions);
+//    (built server-side with `createReceiptMiddleware`) and places it at
+//    extensions["delivery-receipt"] on that payment-response object (SPEC.md §2), not in
+//    the body, so the body arrives as it was hashed.
+const body = await res.text();
+const receipt = receiptFromExtensions(settled.extensions);
+if (!receipt) throw new Error("no receipt");
 
 // 3. Buyer checks the receipt's signature and checks the payment against Base. Base confirms
 //    the transfer only. The response hash and `delivery`/`goods` are the seller's signed
 //    statements; requireSignedDelivery refuses older signatures that leave the last two
 //    uncovered (SPEC.md §5).
-const check = await verifyReceiptFull(receipt, { rpcUrl: "https://mainnet.base.org", requireSignedDelivery: true });
+const check = await verifyReceiptFull(receipt, {
+  rpcUrl: "https://mainnet.base.org",
+  requireSignedDelivery: true,
+  expectedBodySha256: sha256Hex(body),
+});
 if (!check.valid) throw new Error(`bad receipt: ${check.errors.join(", ")}`);
 ```
 
@@ -327,7 +331,8 @@ on-chain cost, latency-to-anchored, what a verifier needs).
 
 - `request.url_hash` / `request.params_hash` and `response.body_sha256` are sha256 hex
   digests — the raw request/response bodies are never stored in the receipt, only their
-  fingerprints.
+  fingerprints. The format does not fix how the two request hashes are built; the examples here
+  follow the recipe in SPEC.md §10.4, and a seller must publish the one it uses.
 - `seller.sig` is an EIP-712 signature over `scheme + payment + request + response +
   seller.erc8004_agent_id + delivery.status + goods`, produced with the seller's key (v0.3
   and legacy signatures do not cover `delivery` or `goods`; SPEC.md §3).
@@ -523,7 +528,7 @@ on [x402-foundation/x402#2833](https://github.com/x402-foundation/x402/issues/28
 ### Build and sign a receipt
 
 ```ts
-import { buildReceipt, sha256Hex } from "x402-receipts";
+import { buildReceipt, canonicalDigest, sha256Hex } from "x402-receipts";
 import { signReceipt, countersignReceipt } from "x402-receipts";
 
 const receipt = buildReceipt({
@@ -537,8 +542,8 @@ const receipt = buildReceipt({
   },
   request: {
     method: "GET",
-    url_hash: sha256Hex(requestUrl),
-    params_hash: sha256Hex(JSON.stringify(requestParams)),
+    url_hash: sha256Hex(requestUrl), // the full URL, query included
+    params_hash: canonicalDigest(requestParams),
     ts: new Date().toISOString(),
   },
   response: {
@@ -591,7 +596,7 @@ never clobber each other's lines. Anything that anchors receipts into merkle bat
 ### Wrap an x402 settlement handler (fail-open)
 
 ```ts
-import { createReceiptMiddleware } from "x402-receipts";
+import { canonicalDigest, createReceiptMiddleware, sha256Hex } from "x402-receipts";
 
 const receipts = createReceiptMiddleware({
   ledgerPath: "./receipts.jsonl",
@@ -605,7 +610,7 @@ app.get("/v1/signal", async (req, res) => {
     const body = computeResponseBody(req);
     return {
       payment: settlement.paymentInfo,
-      request: { method: req.method, url_hash: sha256Hex(req.url), params_hash: sha256Hex(JSON.stringify(req.query)), ts: new Date().toISOString() },
+      request: { method: req.method, url_hash: sha256Hex(`${req.protocol}://${req.get("host")}${req.originalUrl}`), params_hash: canonicalDigest(req.query), ts: new Date().toISOString() },
       response: { status: 200, body_sha256: sha256Hex(JSON.stringify(body)), content_type: "application/json", ts: new Date().toISOString(), latency_ms: settlement.latencyMs },
       value: body,
     };
@@ -656,6 +661,115 @@ if (!result.valid) throw new Error(`unsettled or invalid: ${result.errors.join("
 const verifiedReceipts = allReceipts.filter(/* ...ran verifyReceiptFull, kept only .valid */);
 const reputation = await scoreSeller(verifiedReceipts);
 ```
+
+## Retries
+
+A buyer pays, the connection drops before the response arrives, and the buyer asks again. With
+the x402 `payment-identifier` extension the client sends an `id` and reuses it, and the seller
+answers the retry from what it stored. The rules and limits are in [SPEC.md §10](./SPEC.md).
+
+The client must resend the SAME signed payment payload with the SAME id. For an EIP-3009 `exact`
+payment the authorization nonce stops a second transfer; a freshly signed payment can pay twice.
+
+Seller:
+
+```ts
+import {
+  attachReceiptExtension, canonicalDigest, createMemoryRetryStore, createReceiptMiddleware,
+  retryFingerprint, sha256Hex, withRetry,
+  RetryConflictError, RetryIdInvalidError, RetryIdRequiredError,
+} from "x402-receipts";
+
+const receipts = createReceiptMiddleware<{ body: string; settleResponse: Record<string, unknown> }>({
+  ledgerPath: "./receipts.jsonl",
+  sellerAgentId: "erc8004:8453:0xSellerAgent...",
+  sellerPrivateKey: process.env.SELLER_PRIVATE_KEY as `0x${string}`,
+});
+const store = createMemoryRetryStore(); // publish store.retentionMs
+
+app.get("/v1/signal", async (req, res) => {
+  const paymentPayload = readPaymentPayload(req); // your code: the signed payload, decoded
+  const url = `${req.protocol}://${req.get("host")}${req.originalUrl}`;
+  try {
+    const out = await withRetry(
+      store,
+      {
+        id: paymentPayload.extensions?.["payment-identifier"]?.info?.id,
+        payer: paymentPayload.payload.authorization.from, // EIP-3009 `exact`
+        route: "GET /v1/signal",
+        fingerprint: retryFingerprint({ method: req.method, url, paymentPayload }),
+      },
+      async () => {
+        const { value, receipt } = await receipts.wrapWithReceipt(async () => {
+          const settlement = await settleX402Payment(paymentPayload); // verify and settle; throw on failure
+          const body = JSON.stringify(computeResponseBody(req));
+          return {
+            payment: settlement.paymentInfo,
+            request: { method: req.method, url_hash: sha256Hex(url), params_hash: canonicalDigest(req.query), ts: new Date().toISOString() },
+            response: { status: 200, body_sha256: sha256Hex(body), content_type: "application/json", ts: new Date().toISOString(), latency_ms: settlement.latencyMs },
+            value: { body, settleResponse: settlement.settleResponse },
+          };
+        });
+        // The receipt goes in the payment response, so the body stays as it was hashed.
+        const paymentResponse = receipt ? attachReceiptExtension(value.settleResponse, receipt) : value.settleResponse;
+        return {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "payment-response": Buffer.from(JSON.stringify(paymentResponse)).toString("base64"),
+          },
+          body: value.body,
+          receipt,
+        };
+      }
+    );
+    res.status(out.status).set(out.headers).send(out.body);
+  } catch (err) {
+    if (err instanceof RetryConflictError) return res.status(409).end();
+    if (err instanceof RetryIdRequiredError || err instanceof RetryIdInvalidError) return res.status(400).end();
+    throw err;
+  }
+});
+```
+
+Buyer:
+
+```ts
+import { checkRetryReceipt, receiptFromExtensions, verifyAuthorizationUsed, verifySettlement } from "x402-receipts";
+import { createPublicClient, http } from "viem";
+import { base } from "viem/chains";
+
+const attempt = async () => {
+  // paymentHeader: the same signed payload, with the same id, on every attempt
+  const res = await fetch(url, { headers: { "payment-signature": paymentHeader } });
+  return { header: res.headers.get("payment-response"), body: new Uint8Array(await res.arrayBuffer()) };
+};
+const answer = await attempt().catch(attempt);
+if (!answer.header) throw new Error("no payment response");
+const receipt = receiptFromExtensions(JSON.parse(Buffer.from(answer.header, "base64").toString("utf8")).extensions);
+
+const check = await checkRetryReceipt(receipt, {
+  sellerAddress, // the address you meant to pay, known before this response
+  body: answer.body,
+  expected: { payer: authorization.from, payee: sellerAddress, asset: "USDC", amount: authorization.value, chainId: 8453 },
+  heldTxHashes, // transactions you already hold receipts for
+});
+if (!receipt || !check.ok) throw new Error(check.errors.join(", "));
+
+const client = createPublicClient({ chain: base, transport: http() });
+const used = await verifyAuthorizationUsed(client, {
+  txHash: receipt.payment.tx_hash,
+  token: usdcAddress,
+  authorizer: authorization.from,
+  nonce: authorization.nonce,
+});
+const settled = await verifySettlement(receipt);
+if (!used.ok || !settled.settled) throw new Error([...used.errors, ...settled.errors].join(", "));
+```
+
+`verifyAuthorizationUsed` is for EIP-3009 `exact` payments only, and `verifySettlement` covers
+USDC on Base and Base Sepolia only. Nothing forces a seller to answer a retry, and a receipt may
+be absent. The memory store is lost on a restart.
 
 ## Status
 

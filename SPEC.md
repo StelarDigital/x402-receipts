@@ -1,4 +1,4 @@
-# x402-receipts SPEC — v0.6.0
+# x402-receipts SPEC — v0.7.0
 
 Normative specification for the receipt envelope, canonicalization, extension-response
 placement, verification predicates, and the draft EAS batch-anchor schema. Written in
@@ -10,7 +10,7 @@ interpreted as in RFC 2119.
 
 ## 0. Version delta
 
-This document describes v0.6.0. The table records v0.3 to v0.5; v0.6.0 follows it.
+This document describes v0.7.0. The table records v0.3 to v0.5; v0.6.0 and v0.7.0 follow it.
 
 | | v0.3 (`baeffeb`) | v0.4 (`720b74d`–`c34ef8a`) | v0.5 |
 |---|---|---|---|
@@ -39,6 +39,8 @@ verify. The envelope shape and `scheme` are unchanged. `envelopeDigest` changes 
 receipts with a `__proto__` key or with number-like keys that were previously out of RFC 8785
 order.
 Verifiers older than 0.6.0 reject `"0.6"` signatures.
+
+**v0.7.0.** Adds retry support (§10). The signing domain stays `"0.6"` and nothing signed changes.
 
 ## 1. Canonical envelope
 
@@ -555,3 +557,116 @@ Every vector's `envelopeDigest` is
 recorded in `VECTORS.md`'s digest table and re-asserted by `test/vectors.test.ts` on
 every test run — a canonicalization regression fails that suite even if every predicate
 still happens to evaluate correctly.
+
+## 10. Retries
+
+A buyer pays, the payment settles, the connection drops before the buyer has the response, and
+the buyer asks again. This section uses the x402 `payment-identifier` extension: the client
+sends an `id` and reuses it on retries. The same `id` with the same request gets the stored
+response; the same `id` with a different request is a 409; `required: true` with no `id` is a 400.
+An `id` is 16 to 128 letters, digits, hyphens or underscores. Nothing in this section is signed.
+
+### 10.1 Client rule
+
+On a retry, resend the SAME signed payment payload with the SAME `id`. For an EIP-3009 `exact`
+payment the authorization nonce stops a second transfer; a freshly signed payment can pay twice.
+A client library that signs a new payment for every request does not follow this rule by itself.
+
+### 10.2 Seller rule
+
+Reserve the id before settling, scoped to payer and route, with a fingerprint that includes query
+and body. Store the exact response and receipt, and publish how long you keep them, which should
+be well beyond the authorization's expiry. On a retry the seller returns the stored bytes, receipt
+included, without calling the receipt middleware again.
+
+`withRetry(store, { id, payer, route, fingerprint, required }, run)` does this, where `run`
+settles the payment, builds the response and returns `{ status, headers, body, receipt }`:
+
+- The key is `{ id, payer, route }`; `payer` is compared case-insensitively.
+- `retryFingerprint` is `sha256hex(canonicalizeJCS({ method, url, body_sha256,
+  payment_payload_sha256 }))`: the method upper-cased, the full URL with its query, the sha256 of
+  the request body (of the empty string when there is none), and
+  `sha256hex(canonicalizeJCS(paymentPayload))`. Pass the payment payload in one form every time:
+  the decoded object and its encoded string give different fingerprints.
+- A new key is reserved before `run` is called, and what `run` returns is stored.
+- The same key and fingerprint returns the stored status, headers, body bytes and receipt with
+  `replayed: true`, without calling `run`. While the first call is still running, later calls wait
+  for it; if it fails, they get the same error.
+- The same key with a different fingerprint throws `RetryConflictError` without calling `run`.
+- If `run` throws, the key is released and a later retry runs again. A returned result is stored
+  whatever its status, so `run` should throw for anything a retry should do again.
+- Without an `id`, `run` is called and nothing is stored, unless `required` is set
+  (`RetryIdRequiredError`). A malformed `id` throws `RetryIdInvalidError`.
+- `createMemoryRetryStore` keeps a completed entry for `retentionMs` (default 24 hours) from
+  completion and holds at most `maxEntries` (default 10,000). When full it evicts the oldest
+  completed entry, never one in flight; when every entry is in flight it throws
+  `RetryStoreFullError` and `run` is not called. A seller can implement `RetryStore` over its own
+  database; `reserve` has to be atomic. If a store's `complete` rejects, `withRetry` passes the
+  error on and does not call `release`.
+
+This package does not verify the payment before reserving. `run` must verify it, and throw if it
+is not good. A facilitator may reject an authorization that has already been used, so call
+`withRetry` before asking one to verify. The fingerprint covers the signed payload, so knowing the
+`id` alone does not fetch a stored response. It is not authentication: an EIP-3009 authorization
+and its signature can be read from the settling transaction, so use a random `id`.
+
+**Where the receipt goes.** The seller takes `response.body_sha256` over the body before any
+receipt is attached, and the buyer needs those same bytes. A receipt placed at
+`extensions["delivery-receipt"]` on the payment-response object that is sent in the
+`PAYMENT-RESPONSE` header leaves the body as hashed. A seller that puts the receipt inside the
+body has to publish how a buyer recovers the hashed bytes. `wrapWithReceipt` returns the receipt
+the middleware recorded.
+
+### 10.3 Buyer rule
+
+The buyer resends the same signed payload, then checks the seller's known address, status and
+delivery, the body hash as taken before the receipt was attached, its own payment terms, and that
+the transaction used its own authorization. Request hashes can be compared only if the seller
+publishes how it builds them.
+
+- `checkRetryReceipt(receipt, options)` is offline. It runs `verifyReceipt` with the required
+  `sellerAddress`; compares the body hash and the expected `payer`, `payee`, `asset` (with
+  `payment.asset`, not `asset_address`), `amount` and `chainId`; unless `requireDelivered` is
+  `false`, requires a signed `"delivered"` and a 2xx `response.status`; rejects a `tx_hash` listed
+  in `heldTxHashes`; and compares `expectedRequest` when given. It does not look at the chain.
+- `verifyAuthorizationUsed(client, { txHash, token, authorizer, nonce })` requires a successful
+  transaction with an `AuthorizationUsed(authorizer, nonce)` log emitted by `token`. It applies to
+  EIP-3009 `exact` payments only. It does not check the chain id, the confirmations or the amount
+  transferred; `verifySettlement` does. Take `txHash` from the receipt and the other three from the
+  buyer's own signed authorization.
+
+### 10.4 Request hashes
+
+The receipt format does not fix how `url_hash` and `params_hash` are built, so a seller must
+publish its own recipe. The recommended one:
+
+- `url_hash`: sha256hex of the full URL the client requested (scheme, host, path and query string
+  as sent, no fragment). A server behind a proxy has to rebuild that URL.
+- `params_hash`: `sha256hex(canonicalizeJCS(params))`, the exported `canonicalDigest`. `params` is
+  the parsed JSON request body when there is one, otherwise the query parameters as an object, and
+  `{}` when there are none. How repeated names or brackets in a query become an object depends on
+  the parser, so publish that too.
+
+### 10.5 Two receipts for one transaction
+
+If two receipts verify for the same seller address and name the same transaction, that
+transaction holds only one matching transfer, and their request hashes or `response.body_sha256`
+differ as bytes, the seller signed two different answers for one payment. That shows two signed
+statements, not bad faith.
+
+### 10.6 Limits
+
+- Nothing forces a seller to answer a retry.
+- `verifySettlement` cannot tell two equal payments by one buyer apart, and covers USDC on Base
+  and Base Sepolia only.
+- The `AuthorizationUsed` check is for EIP-3009 `exact` payments. Other payment methods (Permit2,
+  ERC-7710, `upto`) need their own check, and none is shipped.
+- The memory store is lost on a restart and is not shared between processes.
+- A crash between settlement and storing leaves a paid request with no stored answer. So does a
+  `run` that throws after settling: the key is released and the retry calls `run` again.
+- After `retentionMs` a retry is processed as new. A full memory store evicts completed entries
+  sooner, and a retry of an evicted one is also processed as new.
+- `maxEntries` bounds the number of stored answers, not their size.
+- A receipt may be absent (receipts are fail-open); the replay then carries none, and
+  `checkRetryReceipt` does not pass.
+

@@ -67,6 +67,14 @@ export interface ReceiptMiddleware<T> {
   wrap(settle: () => Promise<SettlementResult<T>>): Promise<T>;
 }
 
+export interface ReceiptMiddlewareWithReceipt<T> extends ReceiptMiddleware<T> {
+  /**
+   * Like `wrap`, and also returns the receipt it recorded, or null if building, signing or
+   * appending it failed. With no `sellerPrivateKey` the receipt is unsigned.
+   */
+  wrapWithReceipt(settle: () => Promise<SettlementResult<T>>): Promise<{ value: T; receipt: Receipt | null }>;
+}
+
 const defaultOnError = (err: unknown) => {
   console.error("[x402-receipts] receipt recording failed (fail-open, response unaffected):", err);
 };
@@ -76,66 +84,81 @@ const defaultOnError = (err: unknown) => {
  * result is always returned as-is; any error while building/signing/appending the
  * receipt is caught and reported via onError, never thrown into the response path.
  */
-export function createReceiptMiddleware<T>(options: ReceiptMiddlewareOptions<T>): ReceiptMiddleware<T> {
+export function createReceiptMiddleware<T>(options: ReceiptMiddlewareOptions<T>): ReceiptMiddlewareWithReceipt<T> {
   const onError = options.onError ?? defaultOnError;
+
+  /** Never rejects because of the receipt itself: failures go to onError. */
+  async function record(result: SettlementResult<T>): Promise<Receipt | null> {
+    try {
+      let goods: GoodsInfo | undefined;
+      if (options.goods && result.body !== undefined) {
+        const body = result.body;
+        const bodyStr = typeof body === "string" ? body : Buffer.from(body).toString("utf8");
+        const bytes = typeof body === "string" ? Buffer.byteLength(body, "utf8") : body.length;
+        const described = options.goods({ value: result.value, response: result.response, body });
+        const preview = sanitizePreview(bodyStr, 512);
+        goods = {
+          description: described.description,
+          kind: described.kind,
+          summary: described.summary,
+          body_sha256: sha256Hex(body),
+          bytes,
+          preview: preview.length > 0 ? preview : null,
+        };
+      }
+
+      const delivery: DeliveryInfo = {
+        status: result.response.status >= 200 && result.response.status < 300 ? "delivered" : "failed",
+      };
+
+      let receipt: Receipt = buildReceipt({
+        payment: result.payment,
+        request: result.request,
+        response: result.response,
+        seller_agent_id: options.sellerAgentId,
+        delivery,
+        ...(goods !== undefined ? { goods } : {}),
+      });
+
+      if (options.sellerPrivateKey) {
+        receipt = await signReceipt(receipt, options.sellerPrivateKey);
+      }
+
+      await appendReceipt(options.ledgerPath, receipt);
+      return receipt;
+    } catch (err) {
+      // onError is caller-supplied and must never be trusted not to throw (sync) or
+      // reject (async): if it does, the payment path must still see the settlement's
+      // value, not a throw or an unhandled rejection.
+      try {
+        await onError(err);
+      } catch (onErrorErr) {
+        console.error(
+          "[x402-receipts] onError handler itself threw (fail-open, ignored):",
+          onErrorErr
+        );
+      }
+      return null;
+    }
+  }
 
   return {
     async wrap(settle: () => Promise<SettlementResult<T>>): Promise<T> {
       const result = await settle();
 
       try {
-        let goods: GoodsInfo | undefined;
-        if (options.goods && result.body !== undefined) {
-          const body = result.body;
-          const bodyStr = typeof body === "string" ? body : Buffer.from(body).toString("utf8");
-          const bytes = typeof body === "string" ? Buffer.byteLength(body, "utf8") : body.length;
-          const described = options.goods({ value: result.value, response: result.response, body });
-          const preview = sanitizePreview(bodyStr, 512);
-          goods = {
-            description: described.description,
-            kind: described.kind,
-            summary: described.summary,
-            body_sha256: sha256Hex(body),
-            bytes,
-            preview: preview.length > 0 ? preview : null,
-          };
-        }
-
-        const delivery: DeliveryInfo = {
-          status: result.response.status >= 200 && result.response.status < 300 ? "delivered" : "failed",
-        };
-
-        let receipt: Receipt = buildReceipt({
-          payment: result.payment,
-          request: result.request,
-          response: result.response,
-          seller_agent_id: options.sellerAgentId,
-          delivery,
-          ...(goods !== undefined ? { goods } : {}),
-        });
-
-        if (options.sellerPrivateKey) {
-          receipt = await signReceipt(receipt, options.sellerPrivateKey);
-        }
-
-        await appendReceipt(options.ledgerPath, receipt);
-      } catch (err) {
-        // onError is caller-supplied and must never be trusted not to throw (sync) or
-        // reject (async): if it does, the payment path must still see the settlement's
-        // value, not a throw or an unhandled rejection.
-        try {
-          await onError(err);
-        } catch (onErrorErr) {
-          console.error(
-            "[x402-receipts] onError handler itself threw (fail-open, ignored):",
-            onErrorErr
-          );
-        }
+        await record(result);
       } finally {
         // Guarantees the settlement's own value is always returned, even if something
         // above this point throws unexpectedly.
         return result.value;
       }
+    },
+
+    async wrapWithReceipt(settle) {
+      const result = await settle();
+      const receipt = await record(result).catch(() => null);
+      return { value: result.value, receipt };
     },
   };
 }
