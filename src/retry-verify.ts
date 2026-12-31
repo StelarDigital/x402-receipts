@@ -16,12 +16,21 @@ export interface CheckRetryReceiptOptions {
   requireDelivered?: boolean;
   /** Transaction hashes the buyer already holds receipts for. */
   heldTxHashes?: Iterable<string>;
+  /**
+   * The request you sent, hashed with the seller's published recipe (SPEC.md §10.4). A buyer
+   * needs all three fields: what is left out is not compared.
+   */
   expectedRequest?: { method?: string; url_hash?: string; params_hash?: string };
 }
 
 export interface RetryCheckResult {
   ok: boolean;
   errors: string[];
+  /**
+   * Set by `checkRetryReceipt` when `expectedRequest` is absent or incomplete. It does not
+   * change `ok`, so treat it as a failure when you need the receipt to be for your request.
+   */
+  warnings?: string[];
 }
 
 /** Lower case without `0x`, so a respelled hex value compares equal. */
@@ -50,6 +59,9 @@ export async function checkRetryReceipt(
   if (!options.sellerAddress) return { ok: false, errors: ["sellerAddress is required"] };
 
   const errors: string[] = [];
+  const unchecked = (["method", "url_hash", "params_hash"] as const).filter(
+    (field) => options.expectedRequest?.[field] === undefined
+  );
   try {
     const requireDelivered = options.requireDelivered ?? true;
     const verified = await verifyReceipt(receipt, {
@@ -99,7 +111,11 @@ export async function checkRetryReceipt(
   } catch (err) {
     errors.push(`receipt check threw: ${message(err)}`);
   }
-  return { ok: errors.length === 0, errors };
+  const result: RetryCheckResult = { ok: errors.length === 0, errors };
+  if (unchecked.length > 0) {
+    result.warnings = [`request binding unchecked: expectedRequest did not give ${unchecked.join(", ")}`];
+  }
+  return result;
 }
 
 const AUTHORIZATION_USED = parseAbiItem(

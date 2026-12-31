@@ -74,12 +74,13 @@ payment against Base.
 // illustrative integration (CDP side untested — issues/PRs welcome)
 import { CdpX402Client } from "@coinbase/cdp-sdk/x402";
 import { wrapFetchWithPayment, decodePaymentResponseHeader } from "@x402/fetch";
-import { verifyReceiptFull, receiptFromExtensions, sha256Hex } from "x402-receipts";
+import { verifyReceiptFull, receiptFromExtensions, canonicalDigest, sha256Hex } from "x402-receipts";
 
 // 1. Buyer pays for the endpoint with a CDP-managed wallet (no private keys held).
 const client = new CdpX402Client();
 const fetchWithPayment = wrapFetchWithPayment(fetch, client);
-const res = await fetchWithPayment("https://api.example.com/signal");
+const url = "https://api.example.com/signal";
+const res = await fetchWithPayment(url);
 
 // CDP has settled the payment; the decoded response carries the on-chain settlement
 // (network, tx hash, payer/payee) that maps onto a receipt's `payment` block.
@@ -105,6 +106,13 @@ const check = await verifyReceiptFull(receipt, {
   expectedBodySha256: sha256Hex(body),
 });
 if (!check.valid) throw new Error(`bad receipt: ${check.errors.join(", ")}`);
+
+// 4. Required for a buyer: verifyReceiptFull does not compare the receipt's request with yours.
+//    These hashes follow SPEC.md §10.4; use the seller's published recipe.
+const { method, url_hash, params_hash } = receipt.request;
+if (method !== "GET" || url_hash !== sha256Hex(url) || params_hash !== canonicalDigest({})) {
+  throw new Error("receipt is for a different request");
+}
 ```
 
 The seller half is exactly the `createReceiptMiddleware` flow shown under
@@ -579,6 +587,9 @@ const result = await verifyReceipt(signed, {
 if (!result.valid) throw new Error(`bad receipt: ${result.errors.join(", ")}`);
 ```
 
+A buyer also has to [check the receipt is for their request](#check-the-receipt-is-for-your-request);
+`verifyReceipt` does not.
+
 ### Append to the ledger
 
 ```ts
@@ -744,7 +755,9 @@ slot.
 Buyer:
 
 ```ts
-import { checkRetryReceipt, receiptFromExtensions, verifyAuthorizationUsed, verifySettlement } from "x402-receipts";
+import {
+  canonicalDigest, checkRetryReceipt, receiptFromExtensions, sha256Hex, verifyAuthorizationUsed, verifySettlement,
+} from "x402-receipts";
 import { createPublicClient, http } from "viem";
 import { base } from "viem/chains";
 
@@ -768,8 +781,16 @@ const check = await checkRetryReceipt(receipt, {
     chainId: 8453,
   },
   heldTxHashes, // transactions you already hold receipts for
+  // Required for a buyer: the request you sent, not anything read from the receipt.
+  expectedRequest: {
+    method: "GET",
+    url_hash: sha256Hex(url),
+    params_hash: canonicalDigest(Object.fromEntries(new URL(url).searchParams)),
+  },
 });
-if (!receipt || !check.ok) throw new Error(check.errors.join(", "));
+if (!receipt || !check.ok || check.warnings) {
+  throw new Error([...check.errors, ...(check.warnings ?? [])].join(", "));
+}
 
 const client = createPublicClient({ chain: base, transport: http() });
 const used = await verifyAuthorizationUsed(client, {
@@ -790,19 +811,60 @@ address has to make its own comparison with `payment.asset_address`, which may b
 USDC on Base and Base Sepolia only. Nothing forces a seller to answer a retry, and a receipt may
 be absent. The memory store is lost on a restart.
 
+## Check the receipt is for YOUR request
+
+A seller's signature can be valid on a receipt for a different request from the one you sent.
+`checkRetryReceipt` compares the two only if you pass `expectedRequest`, so a buyer must pass it,
+with all three fields. It works on a first answer as well as on a retry.
+
+```ts
+import { canonicalDigest, checkRetryReceipt, sha256Hex } from "x402-receipts";
+
+// Build these from the request you sent, never from the receipt.
+const expectedRequest = {
+  method: "GET",
+  url_hash: sha256Hex(url), // the full URL exactly as sent, no fragment
+  params_hash: canonicalDigest(Object.fromEntries(new URL(url).searchParams)), // or your parsed JSON body
+};
+const check = await checkRetryReceipt(receipt, { sellerAddress, body, expected, expectedRequest });
+if (!check.ok || check.warnings) {
+  throw new Error([...check.errors, ...(check.warnings ?? [])].join(", "));
+}
+```
+
+- Without all three fields `ok` can still be `true`. The result then has a `warnings` entry that
+  says which part of the request was not compared.
+- `url_hash` and `params_hash` follow the recipe in [SPEC.md §10.4](./SPEC.md#104-request-hashes),
+  which is a recommendation. Use the recipe your seller publishes. Without one you cannot compare
+  the hashes, and the request stays unchecked. For repeated query names, parse them as the seller
+  does.
+- `verifyReceipt` and `verifyReceiptFull` take no `expectedRequest`. After either one, compare
+  `receipt.request.method`, `url_hash` and `params_hash` yourself.
+- This compares what the seller signed with what you sent. It does not show that the response is
+  a correct answer to it.
+
 ## Status
 
 - **M0/M1 (this package):** receipt schema, canonical serialization, EIP-712
-  sign/verify, JSONL ledger, merkle batching, fail-open middleware hook. No network
-  calls anywhere in this package.
+  sign/verify, JSONL ledger, merkle batching, fail-open middleware hook. These run
+  offline.
 - **M2a (this package):** `verifySettlement` / `verifyReceiptFull` — on-chain settlement
   verification against a Base RPC node, and `scoreSeller` — distinct-payer-weighted
-  reputation scoring. The only network call in this package; fully mockable via
+  reputation scoring. The settlement check is fully mockable via
   `VerifySettlementOptions.client` (see `src/settlement.ts`).
 - **M2b (this package):** `registerSchema` / `anchorBatch` / `buildAnchorFromLedger`
   (`src/anchor.ts`) — anchors a batch's merkle root on-chain via EAS on Base. See
-  "On-chain anchoring (EAS on Base)" above. All network access goes through an
+  "On-chain anchoring (EAS on Base)" above. Its chain access goes through an
   injectable `AnchorWalletClient`; no real network calls in the test suite.
+
+The package makes network calls only when you call one of these:
+
+- `verifySettlement` / `verifyReceiptFull`: read a Base RPC node (the public Base or Base Sepolia
+  endpoint unless you pass `rpcUrl` or `client`).
+- `verifyAuthorizationUsed`: reads the transaction through the client you pass.
+- `registerSchema` / `anchorBatch`: read from and write to Base through the anchor client you pass.
+- `sendWebhook` / `sendTelegram` / `sendDiscord` / `sendSlack`: send an HTTP POST to the webhook
+  you give, or to the Telegram Bot API.
 
 ## Development
 

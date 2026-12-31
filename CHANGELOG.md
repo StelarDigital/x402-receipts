@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.1
+
+Response to an outside report: the README's buyer example did not pass `expectedRequest`, so a
+validly signed receipt for a different request passed its checks. Nothing signed changes.
+
+- **README buyer examples** now compare the receipt's request with the request the buyer sent, and
+  stop if it differs. New section: "Check the receipt is for YOUR request".
+- **`checkRetryReceipt`** adds `warnings` to its result when `expectedRequest` is absent or lacks
+  `method`, `url_hash` or `params_hash`. `ok` and `errors` are decided as before. Code that
+  compares the whole result object exactly will see the new field in that case.
+- **Corrected the README's network statements**, which said the package made no network calls, or
+  only one, and now lists the functions that make them.
+- **SPEC.md §10.3** states the request comparison and the warning.
+
 ## 0.7.0
 
 Retry support for a buyer that paid and lost the response. Nothing signed changes: the signing

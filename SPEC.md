@@ -1,4 +1,4 @@
-# x402-receipts SPEC — v0.7.0
+# x402-receipts SPEC — v0.7.1
 
 Normative specification for the receipt envelope, canonicalization, extension-response
 placement, verification predicates, and the draft EAS batch-anchor schema. Written in
@@ -10,7 +10,7 @@ interpreted as in RFC 2119.
 
 ## 0. Version delta
 
-This document describes v0.7.0. The table records v0.3 to v0.5; v0.6.0 and v0.7.0 follow it.
+This document describes v0.7.1. The table records v0.3 to v0.5; v0.6.0, v0.7.0 and v0.7.1 follow it.
 
 | | v0.3 (`baeffeb`) | v0.4 (`720b74d`–`c34ef8a`) | v0.5 |
 |---|---|---|---|
@@ -43,6 +43,9 @@ Verifiers older than 0.6.0 reject `"0.6"` signatures.
 **v0.7.0.** Adds retry support (§10). The signing domain stays `"0.6"` and nothing signed changes.
 §2's header wording was corrected to match the x402 v2 HTTP transport; the placement rule
 (`extensions["delivery-receipt"]` is authoritative) is unchanged.
+
+**v0.7.1.** `checkRetryReceipt` adds a `warnings` entry when `expectedRequest` is absent or
+incomplete (§10.3). Nothing signed changes and `ok` is decided as before.
 
 ## 1. Canonical envelope
 
@@ -613,15 +616,19 @@ the middleware recorded.
 ### 10.3 Buyer rule
 
 The buyer resends the same signed payload, then checks the seller's known address, status and
-delivery, the body hash as taken before the receipt was attached, its own payment terms, and that
+delivery, the body hash as taken before the receipt was attached, its own payment terms, that
+the receipt's `method`, `url_hash` and `params_hash` are those of the request it sent, and that
 the transaction used its own authorization. Request hashes can be compared only if the seller
-publishes how it builds them.
+publishes how it builds them; otherwise the request is unchecked.
 
 - `checkRetryReceipt(receipt, options)` is offline. It runs `verifyReceipt` with the required
   `sellerAddress`; compares the body hash and the expected `payer`, `payee`, `asset` (with
   `payment.asset`, not `asset_address`), `amount` and `chainId`; unless `requireDelivered` is
   `false`, requires a signed `"delivered"` and a 2xx `response.status`; rejects a `tx_hash` listed
-  in `heldTxHashes`; and compares `expectedRequest` when given. It does not look at the chain.
+  in `heldTxHashes`; and compares the fields of `expectedRequest` that are given. When any of
+  `method`, `url_hash` or `params_hash` is not given, the result has a `warnings` entry naming
+  them; `ok` does not change. A buyer SHOULD give all three and treat that warning as a failure.
+  It does not look at the chain.
 - `verifyAuthorizationUsed(client, { txHash, token, authorizer, nonce })` requires a successful
   transaction with an `AuthorizationUsed(authorizer, nonce)` log emitted by `token`. It applies to
   EIP-3009 `exact` payments only. It does not check the chain id, the confirmations or the amount

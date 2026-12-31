@@ -464,6 +464,49 @@ describe("checkRetryReceipt", () => {
     }
   });
 
+  const requestFor = (url: string) => ({
+    method: "GET",
+    url_hash: sha256Hex(url),
+    params_hash: canonicalDigest(Object.fromEntries(new URL(url).searchParams)),
+  });
+  const URL_A = "https://api.example.com/v1/signal?id=A";
+  const URL_B = "https://api.example.com/v1/signal?id=B";
+  const signedFor = (url: string) => signed({ request: { ...input().request, ...requestFor(url) } });
+
+  it("fails a validly signed receipt for another request than the one the buyer sent", async () => {
+    const receipt = await signedFor(URL_B);
+    expect((await verifyReceipt(receipt, { sellerAddress: seller })).valid).toBe(true);
+    expect(await checkRetryReceipt(receipt, options({ expectedRequest: requestFor(URL_A) }))).toEqual({
+      ok: false,
+      errors: ["request.url_hash is not the expected hash", "request.params_hash is not the expected hash"],
+    });
+  });
+
+  it("passes the receipt for the buyer's own request, with no warning", async () => {
+    const receipt = await signedFor(URL_A);
+    expect(await checkRetryReceipt(receipt, options({ expectedRequest: requestFor(URL_A) }))).toStrictEqual({
+      ok: true,
+      errors: [],
+    });
+  });
+
+  it("warns, without failing, when expectedRequest is omitted or incomplete", async () => {
+    const receipt = await signedFor(URL_B);
+    const warning = (fields: string) => [`request binding unchecked: expectedRequest did not give ${fields}`];
+    for (const expectedRequest of [undefined, {}]) {
+      expect(await checkRetryReceipt(receipt, options({ expectedRequest }))).toStrictEqual({
+        ok: true,
+        errors: [],
+        warnings: warning("method, url_hash, params_hash"),
+      });
+    }
+    expect((await checkRetryReceipt(receipt, options({ expectedRequest: { method: "GET" } }))).warnings).toEqual(
+      warning("url_hash, params_hash")
+    );
+    const { method: _method, ...hashes } = requestFor(URL_B);
+    expect((await checkRetryReceipt(receipt, options({ expectedRequest: hashes }))).warnings).toEqual(warning("method"));
+  });
+
   it("fails a tampered signature, a self-deal, no receipt and a malformed one, without throwing", async () => {
     const receipt = await signed();
     const sig = receipt.seller.sig!;
