@@ -5,8 +5,12 @@
 Response to an outside report: the README's buyer example did not pass `expectedRequest`, so a
 validly signed receipt for a different request passed its checks. Nothing signed changes.
 
-- **README buyer examples** now compare the receipt's request with the request the buyer sent, and
-  stop if it differs. New section: "Check the receipt is for YOUR request".
+- **Two README buyer examples**, the Coinbase CDP SDK one and the one under "Retries", now compare
+  the receipt's request with the request the buyer sent, as `fetch` sends it, and stop if it
+  differs. The "Verify a receipt" and "Verify settlement and score a seller" examples do not
+  compare the request.
+- **New README section**, "Check the receipt is for YOUR request", with the cases in which a
+  genuine receipt is still refused.
 - **`checkRetryReceipt`** adds `warnings` to its result when `expectedRequest` is absent or lacks
   `method`, `url_hash` or `params_hash`. `ok` and `errors` are decided as before. Code that
   compares the whole result object exactly will see the new field in that case.

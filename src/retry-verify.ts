@@ -54,14 +54,21 @@ export async function checkRetryReceipt(
   receipt: Receipt | null | undefined,
   options: CheckRetryReceiptOptions
 ): Promise<RetryCheckResult> {
-  if (!receipt) return { ok: false, errors: ["no receipt to check"] };
-  // verifyReceipt would otherwise default to the payee named inside the receipt.
-  if (!options.sellerAddress) return { ok: false, errors: ["sellerAddress is required"] };
-
-  const errors: string[] = [];
   const unchecked = (["method", "url_hash", "params_hash"] as const).filter(
     (field) => options.expectedRequest?.[field] === undefined
   );
+  const finish = (errors: string[]): RetryCheckResult => {
+    const result: RetryCheckResult = { ok: errors.length === 0, errors };
+    if (unchecked.length > 0) {
+      result.warnings = [`request binding unchecked: expectedRequest did not give ${unchecked.join(", ")}`];
+    }
+    return result;
+  };
+  if (!receipt) return finish(["no receipt to check"]);
+  // verifyReceipt would otherwise default to the payee named inside the receipt.
+  if (!options.sellerAddress) return finish(["sellerAddress is required"]);
+
+  const errors: string[] = [];
   try {
     const requireDelivered = options.requireDelivered ?? true;
     const verified = await verifyReceipt(receipt, {
@@ -111,11 +118,7 @@ export async function checkRetryReceipt(
   } catch (err) {
     errors.push(`receipt check threw: ${message(err)}`);
   }
-  const result: RetryCheckResult = { ok: errors.length === 0, errors };
-  if (unchecked.length > 0) {
-    result.warnings = [`request binding unchecked: expectedRequest did not give ${unchecked.join(", ")}`];
-  }
-  return result;
+  return finish(errors);
 }
 
 const AUTHORIZATION_USED = parseAbiItem(

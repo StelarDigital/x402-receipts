@@ -109,8 +109,14 @@ if (!check.valid) throw new Error(`bad receipt: ${check.errors.join(", ")}`);
 
 // 4. Required for a buyer: verifyReceiptFull does not compare the receipt's request with yours.
 //    These hashes follow SPEC.md §10.4; use the seller's published recipe.
+const asked = new URL(url);
+const sent = asked.origin + asked.pathname + asked.search; // what fetch sends: no fragment
 const { method, url_hash, params_hash } = receipt.request;
-if (method !== "GET" || url_hash !== sha256Hex(url) || params_hash !== canonicalDigest({})) {
+if (
+  method !== "GET" ||
+  url_hash !== sha256Hex(sent) ||
+  params_hash !== canonicalDigest(Object.fromEntries(asked.searchParams))
+) {
   throw new Error("receipt is for a different request");
 }
 ```
@@ -768,6 +774,8 @@ const attempt = async () => {
 };
 const answer = await attempt().catch(attempt);
 if (!answer.header) throw new Error("no payment response");
+const asked = new URL(url);
+const sent = asked.origin + asked.pathname + asked.search; // what fetch sends: no fragment
 const receipt = receiptFromExtensions(JSON.parse(Buffer.from(answer.header, "base64").toString("utf8")).extensions);
 
 const check = await checkRetryReceipt(receipt, {
@@ -784,8 +792,8 @@ const check = await checkRetryReceipt(receipt, {
   // Required for a buyer: the request you sent, not anything read from the receipt.
   expectedRequest: {
     method: "GET",
-    url_hash: sha256Hex(url),
-    params_hash: canonicalDigest(Object.fromEntries(new URL(url).searchParams)),
+    url_hash: sha256Hex(sent),
+    params_hash: canonicalDigest(Object.fromEntries(asked.searchParams)),
   },
 });
 if (!receipt || !check.ok || check.warnings) {
@@ -821,10 +829,12 @@ with all three fields. It works on a first answer as well as on a retry.
 import { canonicalDigest, checkRetryReceipt, sha256Hex } from "x402-receipts";
 
 // Build these from the request you sent, never from the receipt.
+const asked = new URL(url);
+const sent = asked.origin + asked.pathname + asked.search; // what fetch sends: no fragment
 const expectedRequest = {
   method: "GET",
-  url_hash: sha256Hex(url), // the full URL exactly as sent, no fragment
-  params_hash: canonicalDigest(Object.fromEntries(new URL(url).searchParams)), // or your parsed JSON body
+  url_hash: sha256Hex(sent),
+  params_hash: canonicalDigest(Object.fromEntries(asked.searchParams)), // or your parsed JSON body
 };
 const check = await checkRetryReceipt(receipt, { sellerAddress, body, expected, expectedRequest });
 if (!check.ok || check.warnings) {
@@ -836,12 +846,18 @@ if (!check.ok || check.warnings) {
   says which part of the request was not compared.
 - `url_hash` and `params_hash` follow the recipe in [SPEC.md §10.4](./SPEC.md#104-request-hashes),
   which is a recommendation. Use the recipe your seller publishes. Without one you cannot compare
-  the hashes, and the request stays unchecked. For repeated query names, parse them as the seller
-  does.
+  the hashes, and the request stays unchecked.
 - `verifyReceipt` and `verifyReceiptFull` take no `expectedRequest`. After either one, compare
   `receipt.request.method`, `url_hash` and `params_hash` yourself.
 - This compares what the seller signed with what you sent. It does not show that the response is
   a correct answer to it.
+
+A genuine receipt is still refused by the code above in these cases:
+
+- Repeated query names (`?a=1&a=2`): it keeps only the last value. Parse them as the seller does.
+- Brackets (`?a[b]=1`), if the seller's parser nests them. Parse them as the seller does.
+- A redirect: the seller hashes the URL it was redirected to. Build the hashes from that URL.
+- A proxy that makes the seller hash another scheme, host or path than the one you sent.
 
 ## Status
 
@@ -859,10 +875,11 @@ if (!check.ok || check.warnings) {
 
 The package makes network calls only when you call one of these:
 
-- `verifySettlement` / `verifyReceiptFull`: read a Base RPC node (the public Base or Base Sepolia
-  endpoint unless you pass `rpcUrl` or `client`).
-- `verifyAuthorizationUsed`: reads the transaction through the client you pass.
-- `registerSchema` / `anchorBatch`: read from and write to Base through the anchor client you pass.
+- `verifySettlement` / `verifyReceiptFull`: read the chain through the `client` you pass, or else a
+  Base or Base Sepolia RPC node (your `rpcUrl`, or the public endpoint).
+- `verifyAuthorizationUsed`: reads the transaction receipt through the client you pass.
+- `registerSchema` / `anchorBatch`: read from and write to Base through the anchor client you pass,
+  or one built from `rpcUrl` and `privateKey`.
 - `sendWebhook` / `sendTelegram` / `sendDiscord` / `sendSlack`: send an HTTP POST to the webhook
   you give, or to the Telegram Bot API.
 

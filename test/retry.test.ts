@@ -507,6 +507,23 @@ describe("checkRetryReceipt", () => {
     expect((await checkRetryReceipt(receipt, options({ expectedRequest: hashes }))).warnings).toEqual(warning("method"));
   });
 
+  it("warns on the no-receipt return", async () => {
+    expect(await checkRetryReceipt(null, options())).toStrictEqual({
+      ok: false,
+      errors: ["no receipt to check"],
+      warnings: ["request binding unchecked: expectedRequest did not give method, url_hash, params_hash"],
+    });
+  });
+
+  it("warns on the no-sellerAddress return", async () => {
+    const missing = options({ sellerAddress: undefined as unknown as Address });
+    expect(await checkRetryReceipt(await signed(), missing)).toStrictEqual({
+      ok: false,
+      errors: ["sellerAddress is required"],
+      warnings: ["request binding unchecked: expectedRequest did not give method, url_hash, params_hash"],
+    });
+  });
+
   it("fails a tampered signature, a self-deal, no receipt and a malformed one, without throwing", async () => {
     const receipt = await signed();
     const sig = receipt.seller.sig!;
