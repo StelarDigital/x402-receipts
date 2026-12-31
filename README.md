@@ -80,7 +80,8 @@ import { verifyReceiptFull, receiptFromExtensions, canonicalDigest, sha256Hex } 
 const client = new CdpX402Client();
 const fetchWithPayment = wrapFetchWithPayment(fetch, client);
 const url = "https://api.example.com/signal";
-const res = await fetchWithPayment(url);
+// A redirect would change which request you are buying, so refuse it.
+const res = await fetchWithPayment(url, { redirect: "error" });
 
 // CDP has settled the payment; the decoded response carries the on-chain settlement
 // (network, tx hash, payer/payee) that maps onto a receipt's `payment` block.
@@ -769,7 +770,8 @@ import { base } from "viem/chains";
 
 const attempt = async () => {
   // paymentHeader: the same signed payload, with the same id, on every attempt
-  const res = await fetch(url, { headers: { "payment-signature": paymentHeader } });
+  // A redirect would change which request you are buying, so refuse it.
+  const res = await fetch(url, { headers: { "payment-signature": paymentHeader }, redirect: "error" });
   return { header: res.headers.get("payment-response"), body: new Uint8Array(await res.arrayBuffer()) };
 };
 const answer = await attempt().catch(attempt);
@@ -829,6 +831,7 @@ with all three fields. It works on a first answer as well as on a retry.
 import { canonicalDigest, checkRetryReceipt, sha256Hex } from "x402-receipts";
 
 // Build these from the request you sent, never from the receipt.
+// Send it with fetch(url, { redirect: "error" }), so that url is what the seller was asked.
 const asked = new URL(url);
 const sent = asked.origin + asked.pathname + asked.search; // what fetch sends: no fragment
 const expectedRequest = {
@@ -852,12 +855,17 @@ if (!check.ok || check.warnings) {
 - This compares what the seller signed with what you sent. It does not show that the response is
   a correct answer to it.
 
-A genuine receipt is still refused by the code above in these cases:
+Known cases in which the code above refuses a genuine receipt:
 
-- Repeated query names (`?a=1&a=2`): it keeps only the last value. Parse them as the seller does.
+- Repeated query names (`?a=1&a=2`), unless the seller's parser also keeps only the last value.
+  Parse them as the seller does.
 - Brackets (`?a[b]=1`), if the seller's parser nests them. Parse them as the seller does.
-- A redirect: the seller hashes the URL it was redirected to. Build the hashes from that URL.
-- A proxy that makes the seller hash another scheme, host or path than the one you sent.
+- Any query the seller's parser reads differently from `URLSearchParams`. With an Express 4 seller,
+  for example: `?q=%E9` (not UTF-8), `?__proto__=x`, `?=x`, or more than 1,000 names.
+- A proxy that makes the seller hash another scheme, host, path or query than the one you sent.
+
+A seller can redirect you to another request. Use `redirect: "error"`, or first decide the new URL
+is what you meant to buy.
 
 ## Status
 

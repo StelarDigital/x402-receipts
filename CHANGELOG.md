@@ -8,8 +8,8 @@ validly signed receipt for a different request passed its checks. Nothing signed
 - **Two README buyer examples**, the Coinbase CDP SDK one and the one under "Retries", now compare
   the receipt's request with the request the buyer sent, as `fetch` sends it, and stop if it
   differs. The "Verify a receipt" and "Verify settlement and score a seller" examples do not
-  compare the request.
-- **New README section**, "Check the receipt is for YOUR request", with the cases in which a
+  compare the request. Both that compare now fetch with `redirect: "error"`.
+- **New README section**, "Check the receipt is for YOUR request", with known cases in which a
   genuine receipt is still refused.
 - **`checkRetryReceipt`** adds `warnings` to its result when `expectedRequest` is absent or lacks
   `method`, `url_hash` or `params_hash`. `ok` and `errors` are decided as before. Code that

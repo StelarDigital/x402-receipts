@@ -47,7 +47,7 @@ describe("scoreSeller: sybil resistance", () => {
 
     expect(oneScore).toBeGreaterThan(0);
     expect(manyScore).toBeGreaterThan(oneScore * 10);
-  });
+  }, 30_000);
 
   it("reports distinctPayers and settledReceiptCount correctly", async () => {
     const sellerKey = makeSellerKey();

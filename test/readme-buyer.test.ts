@@ -7,7 +7,7 @@ import { signReceipt } from "../src/sign.js";
 import { BASE_USDC, type SettlementClient, type SettlementTransactionReceipt } from "../src/settlement.js";
 import { addressOf, makeBuyerKey, makeSellerKey } from "./fixtures.js";
 
-/** Runs the two buyer examples that compare the request, as README.md has them, against stubs. */
+/** Runs the README code that compares the request, as README.md has it, against stubs. */
 
 const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
 const blocks = [...readme.matchAll(/```ts\n([\s\S]*?)```/g)].map((match) => match[1]!);
@@ -32,7 +32,7 @@ const NONCE = `0x${"7".repeat(64)}` as Hex;
 const TX = `0x${"a".repeat(64)}` as Hex;
 
 /** A valid receipt for a GET of `sent`, the URL as it arrives at the seller. */
-function receiptFor(sent: string): Promise<Receipt> {
+function receiptFor(sent: string, change: Partial<Receipt["request"]> = {}): Promise<Receipt> {
   const ts = new Date().toISOString();
   return signReceipt(
     entry.buildReceipt({
@@ -43,6 +43,7 @@ function receiptFor(sent: string): Promise<Receipt> {
         url_hash: sha256Hex(sent),
         params_hash: canonicalDigest(Object.fromEntries(new URL(sent).searchParams)),
         ts,
+        ...change,
       },
       response: { status: 200, body_sha256: sha256Hex(BODY), content_type: "application/json", ts, latency_ms: 1 },
       delivery: { status: "delivered" },
@@ -86,10 +87,14 @@ const client: SettlementClient = {
 };
 
 type Overrides = Record<string, unknown>;
+type Send = (request: Request) => Promise<Response>;
+
+const answered = (receipt: Receipt) => new Response(BODY, { headers: { "payment-response": paymentResponse(receipt) } });
 
 /** The Retries buyer example. `answer` picks the receipt the seller sends back for the URL asked. */
 async function retryExample(url: string, answer: () => Promise<Receipt>, overrides: Overrides = {}) {
   const receipt = await answer();
+  const { send, ...scope } = overrides as { send?: Send };
   await run(example("const attempt = async"), {
     ...entry,
     url,
@@ -98,17 +103,18 @@ async function retryExample(url: string, answer: () => Promise<Receipt>, overrid
     usdcAddress: BASE_USDC,
     heldTxHashes: [],
     authorization: { from: buyer, value: "1000000", nonce: NONCE },
-    fetch: async () => new Response(BODY, { headers: { "payment-response": paymentResponse(receipt) } }),
+    fetch: async (input: string, init?: RequestInit) =>
+      send ? send(new Request(input, init)) : answered(receipt),
     createPublicClient: () => client,
     http: () => undefined,
     base: undefined,
     verifySettlement: (checked: Receipt) => entry.verifySettlement(checked, { client }),
-    ...overrides,
+    ...scope,
   });
 }
 
 /** The Coinbase CDP SDK buyer example. Its URL and seller address are literals in the README. */
-async function cdpExample(url: string, answer: () => Promise<Receipt>) {
+async function cdpExample(url: string, answer: () => Promise<Receipt>, { send }: { send?: Send } = {}) {
   const receipt = await answer();
   const literals = [
     ['const url = "https://api.example.com/signal";', `const url = ${JSON.stringify(url)};`],
@@ -123,11 +129,25 @@ async function cdpExample(url: string, answer: () => Promise<Receipt>) {
     ...entry,
     CdpX402Client: class {},
     fetch: undefined,
-    wrapFetchWithPayment: () => async () =>
-      new Response(BODY, { headers: { "payment-response": paymentResponse(receipt) } }),
+    // Like @x402/fetch, which builds `new Request(input, init)` and fetches that.
+    wrapFetchWithPayment: () => async (input: string, init?: RequestInit) =>
+      send ? send(new Request(input, init)) : answered(receipt),
     decodePaymentResponseHeader: (header: string) => JSON.parse(Buffer.from(header, "base64").toString("utf8")),
     verifyReceiptFull: (checked: Receipt, options: object) =>
       entry.verifyReceiptFull(checked, { ...options, client }),
+  });
+}
+
+/** The snippet under "Check the receipt is for YOUR request". It is given an answer already fetched. */
+async function sectionSnippet(url: string, answer: () => Promise<Receipt>, overrides: Overrides = {}) {
+  await run(example("Build these from the request you sent"), {
+    ...entry,
+    url,
+    receipt: await answer(),
+    sellerAddress: seller,
+    body: BODY,
+    expected: { payer: buyer, payee: seller, asset: "USDC", amount: "1000000", chainId: 8453 },
+    ...overrides,
   });
 }
 
@@ -154,6 +174,7 @@ afterEach(() => vi.unstubAllGlobals());
 for (const [name, buy] of [
   ["README Retries buyer example", retryExample],
   ["README Coinbase SDK buyer example", cdpExample],
+  ["README snippet under 'Check the receipt is for YOUR request'", sectionSnippet],
 ] as const) {
   describe(name, () => {
     it("rejects a valid receipt for a different request", async () => {
@@ -164,11 +185,49 @@ for (const [name, buy] of [
       await expect(buy(PAID, () => receiptFor(PAID))).resolves.toBeUndefined();
     });
 
+    it.each([
+      ["method", { method: "POST" }],
+      ["url_hash", { url_hash: sha256Hex(OTHER) }],
+      ["params_hash", { params_hash: canonicalDigest({ id: "A" }) }],
+    ])("rejects a receipt that differs from the request only in %s", async (_field, change) => {
+      await expect(buy(PAID, () => receiptFor(PAID, change))).rejects.toThrow(/request/);
+    });
+
     it.each(SPELLINGS)("accepts its own receipt for a URL with %s", async (_name, typed, sent) => {
       await expect(buy(typed, () => receiptFor(sent))).resolves.toBeUndefined();
     });
   });
 }
+
+for (const [name, buy] of [
+  ["README Retries buyer example", retryExample],
+  ["README Coinbase SDK buyer example", cdpExample],
+] as const) {
+  describe(`${name}, redirected`, () => {
+    it("does not follow a seller that redirects the request to another one", async () => {
+      const other = await receiptFor(OTHER);
+      const served: string[] = [];
+      // A seller that answers B with a redirect to A, and a fetch that treats `redirect` as fetch does.
+      const send: Send = async (request) => {
+        if (request.redirect === "error") throw new TypeError("unexpected redirect");
+        served.push(OTHER);
+        return answered(other);
+      };
+      await expect(buy(PAID, () => receiptFor(PAID), { send })).rejects.toThrow("unexpected redirect");
+      expect(served).toEqual([]);
+    });
+  });
+}
+
+describe("README snippet, on a warning", () => {
+  it("stops when checkRetryReceipt leaves ok true but warns", async () => {
+    const withoutRequest: typeof entry.checkRetryReceipt = (receipt, { expectedRequest: _dropped, ...rest }) =>
+      entry.checkRetryReceipt(receipt, rest);
+    await expect(
+      sectionSnippet(PAID, () => receiptFor(OTHER), { checkRetryReceipt: withoutRequest })
+    ).rejects.toThrow("request binding unchecked");
+  });
+});
 
 describe("README Retries buyer example, on a warning", () => {
   it("stops when checkRetryReceipt leaves ok true but warns", async () => {

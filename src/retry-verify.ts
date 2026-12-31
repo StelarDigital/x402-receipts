@@ -55,7 +55,7 @@ export async function checkRetryReceipt(
   options: CheckRetryReceiptOptions
 ): Promise<RetryCheckResult> {
   const unchecked = (["method", "url_hash", "params_hash"] as const).filter(
-    (field) => options.expectedRequest?.[field] === undefined
+    (field) => options?.expectedRequest?.[field] === undefined
   );
   const finish = (errors: string[]): RetryCheckResult => {
     const result: RetryCheckResult = { ok: errors.length === 0, errors };

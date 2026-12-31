@@ -515,6 +515,17 @@ describe("checkRetryReceipt", () => {
     });
   });
 
+  it("returns the 0.7.0 result plus the warning when called with no receipt and no options", async () => {
+    const call = checkRetryReceipt as (receipt: Receipt | null | undefined) => ReturnType<typeof checkRetryReceipt>;
+    for (const receipt of [null, undefined]) {
+      expect(await call(receipt)).toStrictEqual({
+        ok: false,
+        errors: ["no receipt to check"],
+        warnings: ["request binding unchecked: expectedRequest did not give method, url_hash, params_hash"],
+      });
+    }
+  });
+
   it("warns on the no-sellerAddress return", async () => {
     const missing = options({ sellerAddress: undefined as unknown as Address });
     expect(await checkRetryReceipt(await signed(), missing)).toStrictEqual({
